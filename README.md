@@ -6,6 +6,7 @@ An open-source desktop pet that brings a Minecraft-style block world and surviva
 >
 > This is a non-commercial fan project with no affiliation, sponsorship, or endorsement from Mojang Studios or Microsoft. This repository contains no Minecraft game code, textures, models, fonts, sounds, or data files. Required assets are loaded read-only at runtime from the user's own legitimately owned Minecraft: Java Edition 26.1 installation. See [Legal and Disclaimer](#legal-and-disclaimer).
 <img width="694" height="485" alt="wincraft-hero" src="https://github.com/user-attachments/assets/a7eb9fc3-8bda-4f33-965e-7e017a185597" />
+
 ## Features
 
 - **Desktop pets**: transparent DirectComposition window, taskbar walking, skin and cape rendering, name tag, with independent configuration for up to 4 pets.

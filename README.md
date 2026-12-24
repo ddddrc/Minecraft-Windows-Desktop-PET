@@ -1,4 +1,4 @@
-# WinCraft Desktop Pets (PET)
+# Minecraft Windows Desktop PET (PET)
 
 An open-source desktop pet that brings a Minecraft-style block world and survival gameplay to the Windows taskbar.
 

@@ -1,4 +1,5 @@
 # Minecraft Windows Desktop PET (PET)
+<img width="694" height="485" alt="wincraft-hero" src="https://github.com/user-attachments/assets/a7eb9fc3-8bda-4f33-965e-7e017a185597" />
 
 An open-source desktop pet that brings a Minecraft-style block world and survival gameplay to the Windows taskbar.
 

@@ -5,7 +5,7 @@ An open-source desktop pet that brings a Minecraft-style block world and surviva
 > **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
 >
 > This is a non-commercial fan project with no affiliation, sponsorship, or endorsement from Mojang Studios or Microsoft. This repository contains no Minecraft game code, textures, models, fonts, sounds, or data files. Required assets are loaded read-only at runtime from the user's own legitimately owned Minecraft: Java Edition 26.1 installation. See [Legal and Disclaimer](#legal-and-disclaimer).
-
+<img width="694" height="485" alt="wincraft-hero" src="https://github.com/user-attachments/assets/a7eb9fc3-8bda-4f33-965e-7e017a185597" />
 ## Features
 
 - **Desktop pets**: transparent DirectComposition window, taskbar walking, skin and cape rendering, name tag, with independent configuration for up to 4 pets.
@@ -14,7 +14,6 @@ An open-source desktop pet that brings a Minecraft-style block world and surviva
 - **AI chat and autonomous behavior**: OpenAI-compatible chat API support (DeepSeek by default), with per-pet personas, long-term memory, chat history, and a multi-step action protocol. AI can also be disabled for local roaming only.
 - **Desktop interaction skills**: cursor following, jumping, waving, digging and placing blocks, launching desktop applications, Windows UI Automation actions, and more. See `src/skills_*.cpp` and `src/uia.cpp`.
 - **Control and chat front ends**: `petctl.exe` (WinCraft Control graphical panel), `petchat.exe` (console chat), and `pet.exe -console` (built-in debug console; run `help` for commands).
-<img width="694" height="485" alt="wincraft-hero" src="https://github.com/user-attachments/assets/a7eb9fc3-8bda-4f33-965e-7e017a185597" />
 ## Requirements
 
 - Windows 10 or Windows 11, x64

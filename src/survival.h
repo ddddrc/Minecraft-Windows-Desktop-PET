@@ -34,6 +34,15 @@ constexpr float kFallDamageMultiplier = 1.0f;
 constexpr int   kDeathTicks = 20;            
 constexpr int   kInvulnerableTicks = 20;     
 
+constexpr float kMaxSleepiness = 100.0f;
+constexpr float kSleepThreshold = 70.0f;     
+constexpr float kSleepAwakeRate = 0.25f;     
+constexpr float kSleepRecoverRate = 5.0f;    
+constexpr int   kMinSleepTicks = 60;         
+
+
+enum class DamageCause : unsigned char { Generic, Fall, Starve, Zombie, Creeper };
+
 struct State {
     
     float health = kMaxHealth;               
@@ -41,6 +50,9 @@ struct State {
     float saturation = kStartSaturation;     
     float exhaustion = 0.0f;                 
     int   meterClock = 0;                    
+    
+    float sleepiness = 0.0f;
+    int   sleepTicks = 0;                    
     
     bool  eating = false;
     int   eatRemaining = 0;                  
@@ -68,7 +80,8 @@ void AddExhaustion(Pet& pt, float amount);
 void OnJump(Pet& pt);                        
 bool StartEating(Pet& pt);                   
 void StopEating(Pet& pt);                    
-bool Hurt(Pet& pt, float amount, float foodExhaustion = 0.0f); 
+bool Hurt(Pet& pt, float amount, float foodExhaustion = 0.0f,
+          DamageCause cause = DamageCause::Generic); 
 void Heal(Pet& pt, float amount);            
 void OnLanded(Pet& pt, float fallDist, int blockId); 
 void Tick20(Pet& pt);                        
@@ -79,5 +92,6 @@ void Respawn(Pet& pt);
 void SetHealth(Pet& pt, float v);
 void SetFood(Pet& pt, int v);
 void SetSaturation(Pet& pt, float v);
+void SetSleepiness(Pet& pt, float v);        
 
 } 

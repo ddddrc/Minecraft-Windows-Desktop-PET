@@ -16,6 +16,11 @@ void ItemEntsTick(float dt);
 int ItemEntsCount();
 
 
+
+bool ItemEntsFindNearestPickup(const Pet& pt, float maxHorizontalBlocks,
+                               float* outScreenX, int* outBand, int* outItem, int* outCount);
+
+
 void ItemEntsSaveLines(std::vector<std::string>& out);
 void ItemEntsLoadLines(const std::vector<std::string>& lines);
 

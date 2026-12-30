@@ -3,6 +3,7 @@
 #include "inventory.h"
 #include "globals.h"
 #include "furnace.h"
+#include "chest.h"
 #include "recipe.h"
 #include "dropitems.h"
 #include "log.h"
@@ -71,6 +72,7 @@ enum class SlotRole : uint8_t {
     OvenIn,
     OvenFuel,
     OvenOut,
+    Chest,
     Main,
     Hotbar,
 };
@@ -87,10 +89,30 @@ struct MenuLayout {
     std::vector<SlotSpec> slots;
 };
 
-const MenuLayout& LayoutOf(int uiKind) {
+const MenuLayout& LayoutOf(const Pet& pt) {
+    if (pt.uiKind == 3) {
+        
+        
+        static MenuLayout chestLayout;
+        MenuLayout& L = chestLayout;
+        L.slots.clear();
+        auto add = [&](int menuSlot, int x, int y, SlotRole role, int index) {
+            L.slots.push_back(SlotSpec{ menuSlot, x, y, role, index });
+        };
+        const int n = std::clamp(chest::SlotCountAt(pt.uiChestBand, pt.uiChestCol, pt.uiChestRow), 9, 54);
+        for (int i = 0; i < n; ++i)
+            add(i, 8 + (i % 9) * 18, 18 + (i / 9) * 18, SlotRole::Chest, i);
+        const int invTop = 18 + (n / 9) * 18 + 13;
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 9; ++col)
+                add(n + row * 9 + col, 8 + col * 18, invTop + row * 18, SlotRole::Main, 9 + row * 9 + col);
+        for (int i = 0; i < 9; ++i)
+            add(n + 27 + i, 8 + i * 18, invTop + 58, SlotRole::Hotbar, i);
+        return L;
+    }
     static MenuLayout layouts[3];
     static bool built[3] = { false, false, false };
-    const int kind = (uiKind >= 0 && uiKind <= 2) ? uiKind : 0;
+    const int kind = (pt.uiKind >= 0 && pt.uiKind <= 2) ? pt.uiKind : 0;
     if (built[kind]) return layouts[kind];
     built[kind] = true;
     MenuLayout& L = layouts[kind];
@@ -132,8 +154,8 @@ const MenuLayout& LayoutOf(int uiKind) {
     return L;
 }
 
-const SlotSpec* FindSlotSpec(int uiKind, int menuSlot) {
-    const MenuLayout& L = LayoutOf(uiKind);
+const SlotSpec* FindSlotSpec(const Pet& pt, int menuSlot) {
+    const MenuLayout& L = LayoutOf(pt);
     for (const SlotSpec& s : L.slots)
         if (s.menuSlot == menuSlot) return &s;
     return nullptr;
@@ -142,21 +164,21 @@ const SlotSpec* FindSlotSpec(int uiKind, int menuSlot) {
 bool IsCraftSlotRole(SlotRole r) { return r == SlotRole::Craft2 || r == SlotRole::Craft3; }
 
 bool IsResultSlot(const Pet& pt, int menuSlot) {
-    const SlotSpec* spec = FindSlotSpec(pt.uiKind, menuSlot);
+    const SlotSpec* spec = FindSlotSpec(pt, menuSlot);
     return spec && (spec->role == SlotRole::Result || spec->role == SlotRole::OvenOut);
 }
 
 bool IsCraftSlot(const Pet& pt, int menuSlot) {
-    const SlotSpec* spec = FindSlotSpec(pt.uiKind, menuSlot);
+    const SlotSpec* spec = FindSlotSpec(pt, menuSlot);
     return spec && IsCraftSlotRole(spec->role);
 }
 
-std::vector<SlotSpec> const& SlotsOf(int uiKind) { return LayoutOf(uiKind).slots; }
+std::vector<SlotSpec> const& SlotsOf(const Pet& pt) { return LayoutOf(pt).slots; }
 
 }   
 
 int InvMenuSlotPositions(const Pet& pt, InvMenuSlotPos* out, int cap) {
-    const std::vector<SlotSpec>& slots = SlotsOf(pt.uiKind);
+    const std::vector<SlotSpec>& slots = SlotsOf(pt);
     int written = 0;
     for (const SlotSpec& s : slots) {
         if (out && written < cap) {
@@ -170,9 +192,11 @@ int InvMenuSlotPositions(const Pet& pt, InvMenuSlotPos* out, int cap) {
 }
 
 ItemStack* InvMenuStack(Pet& pt, int menuSlot) {
-    const SlotSpec* spec = FindSlotSpec(pt.uiKind, menuSlot);
+    const SlotSpec* spec = FindSlotSpec(pt, menuSlot);
     if (!spec) return nullptr;
     switch (spec->role) {
+    case SlotRole::Chest:
+        return chest::SlotPtr(pt.uiChestBand, pt.uiChestCol, pt.uiChestRow, spec->index);
     case SlotRole::Result:
         if (pt.uiKind == 1) return &pt.inv.result3;
         if (pt.uiKind == 2) {
@@ -209,9 +233,10 @@ int InvMenuSlotMaxStack(Pet& pt, int menuSlot, const ItemStack& stack) {
 }
 
 bool InvMenuMayPlace(Pet& pt, int menuSlot, const ItemStack& stack) {
-    const SlotSpec* spec = FindSlotSpec(pt.uiKind, menuSlot);
+    const SlotSpec* spec = FindSlotSpec(pt, menuSlot);
     if (!spec) return false;
     if (spec->role == SlotRole::Result || spec->role == SlotRole::OvenOut) return false;
+    if (spec->role == SlotRole::Chest) return true;
     if (pt.uiKind == 2) {
         if (spec->role == SlotRole::OvenIn || spec->role == SlotRole::OvenFuel)
             return furnace::CanPlaceItem(spec->role == SlotRole::OvenIn ? 0 : 1, stack);
@@ -330,6 +355,12 @@ ItemStack QuickTransfer(Pet& pt, int slotIndex) {
         } else {
             moved = MoveAcrossRange(pt, *src, 3, 39, false);
         }
+    } else if (pt.uiKind == 3) {
+        
+        const int nc = std::clamp(chest::SlotCountAt(pt.uiChestBand, pt.uiChestCol, pt.uiChestRow), 9, 54);
+        if (slotIndex >= 0 && slotIndex < nc) moved = MoveAcrossRange(pt, *src, nc, nc + 36, true);
+        else if (slotIndex >= nc && slotIndex < nc + 36) moved = MoveAcrossRange(pt, *src, 0, nc, false);
+        else return ItemStack{};
     } else {
         if (slotIndex == 0) {
             moved = MoveAcrossRange(pt, *src, 9, 45, true);
@@ -439,7 +470,7 @@ int InvFindItemSlot(const Pet& pt, int item, bool hotbarOnly, int sel) {
 
 
 void InvUpdateCraftResult(Pet& pt) {
-    if (pt.uiKind == 2) return;
+    if (pt.uiKind == 2 || pt.uiKind == 3) return;
     if (pt.uiKind == 1) {
         const recipe::Recipe* rec = recipe::FindCrafting(pt.inv.craft3, 3, 3);
         pt.inv.result3 = rec ? MakeItemStack(rec->resultItem, rec->resultCount) : ItemStack{};
@@ -450,7 +481,7 @@ void InvUpdateCraftResult(Pet& pt) {
 }
 
 void InvConsumeCraftForResult(Pet& pt) {
-    if (pt.uiKind == 2) return;
+    if (pt.uiKind == 2 || pt.uiKind == 3) return;
     ItemStack* grid = (pt.uiKind == 1) ? pt.inv.craft3 : pt.inv.craft;
     const int n = (pt.uiKind == 1) ? 9 : 4;
     for (int i = 0; i < n; ++i) {
@@ -468,7 +499,7 @@ void InvReleaseMenu(Pet& pt) {
         pt.inv.carried.clear();
         InvPlaceBackOrDrop(pt, c);
     };
-    if (pt.uiKind == 2) {
+    if (pt.uiKind == 2 || pt.uiKind == 3) {
         flushCarried();
         return;
     }

@@ -85,6 +85,10 @@ enum IpcCmd : unsigned long {
     IPC_LOAD      = 62,  
     IPC_GAMEMODE  = 63,  
     IPC_GAMEMODE_ALL = 64,  
+    IPC_MCCHAT    = 65,  
+    IPC_MCCHATTEXT = 66, 
+    IPC_USERMODE  = 68,  
+    
 };
 
 
@@ -111,5 +115,6 @@ struct IpcStatus {
     unsigned long viewFpOn;                   
     long viewPetId;                           
     unsigned long saveSessionOn;              
+    unsigned long mcChatOn;                   
     wchar_t name[64];
 };

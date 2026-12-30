@@ -489,6 +489,7 @@ void Player::Update(float dt) {
     animTime += dt * 20.0f;   
 
     if (grabbed) {
+        aiIdleMode_ = 0; aiIdleDur_ = 0.0f; aiIdleWaves_ = 0; riding = false;
         
         
         ResetFallState();   
@@ -517,6 +518,9 @@ void Player::Update(float dt) {
 
     if (manual) {
         
+        if (aiIdleMode_ != 0) { aiIdleMode_ = 0; aiIdleWaves_ = 0; }
+        if (aiIdleWait_ < 1.5f) aiIdleWait_ = 1.5f;
+        
         int mv = (manualIn.right ? 1 : 0) - (manualIn.left ? 1 : 0);
         st = mv ? St::Walk : St::Idle;
         if (mv && !manualIn.back) facing = mv;   
@@ -539,6 +543,52 @@ void Player::Update(float dt) {
             onGround = false;
             noCatch = true;      
             survival::OnJump(*g_cur);   
+        }
+    } else if (aiHold && !sleeping) {
+        
+        st = St::Idle;
+        if (aiIdleMode_ == 1) {                     
+            riding = true;
+            aiIdleDur_ -= dt;
+            if (aiIdleDur_ <= 0.0f) {
+                riding = false; aiIdleMode_ = 0;
+                aiIdleWait_ = Rand(2.5f, 6.0f);
+            }
+        } else if (aiIdleMode_ == 2) {              
+            riding = false;
+            aiIdleDur_ -= dt;
+            lookGoal = 1;                           
+            if (lookTime < 20.0f) lookTime = 20.0f;
+            aiIdleSwingT_ -= dt;
+            if (aiIdleSwingT_ <= 0.0f && aiIdleWaves_ > 0) {
+                Swing();
+                --aiIdleWaves_;
+                aiIdleSwingT_ = 0.36f;
+            }
+            if (aiIdleDur_ <= 0.0f) {
+                aiIdleMode_ = 0;
+                aiIdleWait_ = Rand(2.0f, 5.0f);
+            }
+        } else {
+            riding = false;
+            aiIdleWait_ -= dt;
+            if (aiIdleWait_ <= 0.0f) {
+                const float r = Rand(0.0f, 1.0f);
+                if (r < 0.50f) {                    
+                    aiIdleMode_ = 1;
+                    aiIdleDur_ = Rand(4.5f, 10.0f);
+                    riding = true;
+                } else if (r < 0.88f) {             
+                    aiIdleMode_ = 2;
+                    aiIdleDur_ = Rand(2.2f, 3.8f);
+                    aiIdleWaves_ = 2 + (int)Rand(0.0f, 2.99f);
+                    aiIdleSwingT_ = 0.0f;
+                    lookGoal = 1;
+                    lookTime = 90.0f;
+                } else {                            
+                    aiIdleWait_ = Rand(1.5f, 3.0f);
+                }
+            }
         }
     } else if (!aiHold && !sleeping) {
         
@@ -640,7 +690,10 @@ void Player::Update(float dt) {
     
     
     
-    float speedBps = 4.317f * (sneaking ? 0.3f : 1.0f) * (usingItem ? 0.2f : 1.0f);
+    
+    
+    const float aiPace = (manual && aiHold) ? 0.68f : 1.0f;
+    float speedBps = 4.317f * aiPace * (sneaking ? 0.3f : 1.0f) * (usingItem ? 0.2f : 1.0f);
     int dir = manual ? (manualIn.right ? 1 : 0) - (manualIn.left ? 1 : 0)
                      : ((st == St::Walk) ? facing : 0);
     int mvZ = manual ? (manualIn.moveIn ? 1 : 0) - (manualIn.moveOut ? 1 : 0) : 0;
@@ -664,9 +717,9 @@ void Player::Update(float dt) {
     } else {
         
         
-        vx += dir * 0.02f * 400.0f * Spx * dt * (sneaking ? 0.3f : 1.0f) * (usingItem ? 0.2f : 1.0f);
+        vx += dir * 0.02f * 400.0f * Spx * dt * aiPace * (sneaking ? 0.3f : 1.0f) * (usingItem ? 0.2f : 1.0f);
         vx *= std::pow(0.91f, dt * 20.0f);
-        vz += mvZ * 8.0f * dt * (sneaking ? 0.3f : 1.0f) * (usingItem ? 0.2f : 1.0f);   
+        vz += mvZ * 8.0f * dt * aiPace * (sneaking ? 0.3f : 1.0f) * (usingItem ? 0.2f : 1.0f);   
         vz *= std::pow(0.91f, dt * 20.0f);
     }
 
@@ -1311,6 +1364,8 @@ ModelPose Player::GetPose() {
     const float headYawOff = ClampHeadYawOffset(wrapPi(headYaw - bodyYaw));
     const float holdPitch = (aimLatch || (lookGoal == 1 && st == St::Idle))
                           ? std::clamp(lookPitchCur * PI / 180.0f, -1.3f, 1.3f) : 0.0f;
+    
+    
     ApplyHoldPose(p, holdingMainHand, holdingBow, holdingSpear, holdingTrident,
                   headYawOff, holdPitch);
     if (sneaking && !riding) ApplyCrouchPose(p);

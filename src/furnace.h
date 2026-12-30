@@ -36,6 +36,7 @@ struct State {
     int fuelSpan = 0;     
     int cookDone = 0;     
     int cookSpan = 0;     
+    bool aiSlow = false;  
 };
 
 uint64_t MakeKey(int band, int col, int row);
@@ -61,6 +62,7 @@ void ClearBand(int band);
 void EnsureAll();                                           
 void OnBlockBroken(int band, int col, int row, bool dropItems);  
 bool FindNearby(const Pet& pt, Ref& out);                   
+void SetAiSlow(const Ref& r, bool slow);                    
 
 
 int InsertFromInventory(Pet& pt, const Ref& r, int slot, int itemId, int count);   

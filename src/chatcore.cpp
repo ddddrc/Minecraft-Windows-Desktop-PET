@@ -52,6 +52,10 @@ static bool IpcStr(DWORD cmd, const std::wstring& s) {
     return IpcSend(cmd, s.c_str(), (DWORD)((s.size() + 1) * sizeof(wchar_t)));
 }
 static bool IpcD(DWORD cmd, DWORD v) { return IpcSend(cmd, &v, 4); }
+void NotifyUserChat(const std::string& userUtf8) {
+    if (userUtf8.empty()) return;
+    IpcStr(IPC_MCCHATTEXT, L"<你> " + Utf8ToWide(userUtf8));
+}
 
 static bool PetBusy() {
     HWND h = FindPetIpc();

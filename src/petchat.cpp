@@ -117,6 +117,7 @@ int main() {
         line.resize(n);
         if (!n) continue;
         if (!_stricmp(line.c_str(), "exit") || !_stricmp(line.c_str(), "quit") || !_stricmp(line.c_str(), "退出")) break;
+        chatcore::NotifyUserChat(line);              
         chatcore::Turn(line, ChatDisplay);           
     }
     return 0;

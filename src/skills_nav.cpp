@@ -36,37 +36,29 @@ public:
     WalkToXGoal(float tx, float tol, float to, int band = -1) : tx_(tx), tol_(tol), to_(to), bandOpt_(band) {}
     const char* name() const override { return "walk_to_x"; }
     void start() override {
-        t_ = 0; zdir_ = 0; sw_.reset();
+        t_ = 0;
         band_ = bandOpt_ >= 0 ? bandOpt_ : PetDeep();          
-        Glog("[walk] tx=%.0f band=%d z=%.2f\n", (double)tx_, band_, (double)g_p.z);
+        GLogStart();
+        nav_.BeginToX(tx_, tol_, band_);
     }
     bool tick(float dt) override {
         t_ += dt;
-        if (t_ > to_) return false;                            
-        float d = tx_ - g_p.x;
-        bool inBand = PetDeep() == band_;
-        if (std::fabs(d) <= tol_ && !sw_.busy() && inBand) return false;   
-        zdir_ = 0;
-        
-        if (!inBand && sw_.st == SmartWalk::Go) zdir_ = band_ == 1 ? 1 : -1;
-        if (std::fabs(d) <= tol_) {
-            
-            sw_.tick(dt, inBand ? (d > 0 ? 1 : -1) : 0, band_);
-            return true;
+        if (t_ > to_) { Glog("[walk] timeout tx=%.0f\n", (double)tx_); return false; }
+        if (!nav_.Tick(dt)) {
+            if (nav_.Failed()) Glog("[walk] failed tx=%.0f col=%d band=%d\n", (double)tx_, PetColNow(), PetDeep());
+            return false;
         }
-        walkDir_ = d > 0 ? 1 : -1;
-        sw_.tick(dt, walkDir_, band_);                         
         return true;
     }
-    void input(ManualInput& in) const override {
-        sw_.input(in);
-        if (zdir_ > 0 && sw_.st == SmartWalk::Go) in.moveIn = true;
-        else if (zdir_ < 0 && sw_.st == SmartWalk::Go) in.moveOut = true;
-    }
+    void input(ManualInput& in) const override { nav_.Input(in); }
 private:
+    int PetColNow() const { return (int)std::floor((g_p.x - g_worldOx) / std::max(1e-3f, PetBS())); }
+    void GLogStart() const {
+        Glog("[walk] tx=%.0f band=%d z=%.2f (grid path)\n", (double)tx_, band_, (double)g_p.z);
+    }
     float tx_, tol_, to_, t_ = 0;
-    int walkDir_ = 0, band_ = 0, bandOpt_ = -1, zdir_ = 0;
-    SmartWalk sw_;
+    int band_ = 0, bandOpt_ = -1;
+    NavPath nav_;
 };
 
 
@@ -281,7 +273,7 @@ static Goal* WalkMake(const wchar_t* arg) {
         tx = (float)_wtoi(s.c_str());
         if (tx <= 0) return nullptr;
     }
-    return new WalkToXGoal(tx, 24.0f, band >= 0 ? 14.0f : 10.0f, band);
+    return new WalkToXGoal(tx, 24.0f, band >= 0 ? 24.0f : 20.0f, band);
 }
 static Goal* BandMake(const wchar_t* arg) {
     if (!arg || !arg[0]) return nullptr;

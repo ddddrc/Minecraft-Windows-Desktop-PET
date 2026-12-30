@@ -70,6 +70,14 @@ int UniFont::Adv(unsigned cp) {
     return it == g_glyphs.end() ? 0 : (it->second.w == 8 ? 8 : 16);
 }
 
+bool UniFont::Pixels(unsigned cp, const uint8_t*& rows, int& w) {
+    auto it = g_glyphs.find(cp);
+    if (it == g_glyphs.end()) return false;
+    rows = it->second.rows;
+    w = it->second.w;
+    return true;
+}
+
 void UniFont::Blit(unsigned cp, uint8_t* dst, int stride, int ox, int oy, int scale,
                    uint8_t r, uint8_t g, uint8_t b) {
     auto it = g_glyphs.find(cp);

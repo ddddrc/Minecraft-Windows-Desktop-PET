@@ -212,6 +212,7 @@ private:
         g_p.z = tz_;                                       
         g_p.EnterBlock(bedTop_, BlockX0(hc_), BlockX0(hc_ + 1));   
         g_p.x = cx_;
+        g_p.facing = bedFacing_;                            
         g_p.sleeping = true;
         BrainSay(L"好困…", 2.5f);
         PetEventPush(PET_EV_SLEEP, g_cur->id, 0, g_p.x, g_p.y - PetBS(), 0);   
@@ -223,13 +224,22 @@ private:
         tz_ = deep_ + 0.5f;
         
         
+        
+        
         bedL_ = BlockX0(hc_); bedR_ = bedL_ + PetBS();
-        if (g_caps.blockAt(hc_ - 1, hr_, deep_) == 131) bedL_ -= PetBS();
-        else if (g_caps.blockAt(hc_ + 1, hr_, deep_) == 131) bedR_ += PetBS();
+        if (g_caps.blockAt(hc_ - 1, hr_, deep_) == 131) {
+            bedL_ -= PetBS();
+            bedFacing_ = 1;                  
+        } else if (g_caps.blockAt(hc_ + 1, hr_, deep_) == 131) {
+            bedR_ += PetBS();
+            bedFacing_ = -1;                 
+        } else {
+            bedFacing_ = (g_p.facing >= 0 ? 1 : -1);   
+        }
     }
     St st_ = St::ZAlign;
     float t_ = 0, zzzT_ = 0, bedTop_ = 0, cx_ = 0, tz_ = 0, bedL_ = 0, bedR_ = 0;
-    int hc_ = 0, hr_ = 0, deep_ = 0, walkDir_ = 0, tries_ = 0;
+    int hc_ = 0, hr_ = 0, deep_ = 0, walkDir_ = 0, tries_ = 0, bedFacing_ = 1;
     bool fail_ = false, direct_ = false;
 };
 

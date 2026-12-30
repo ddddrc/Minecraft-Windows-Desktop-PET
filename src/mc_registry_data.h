@@ -276,8 +276,10 @@ inline const mc::BlockProps kBlocks[] = {
     { 132, "red_bed", 0.2f, 0.2f, false, 0, false, false, false, false, true, BlockUse::None, 0, 0 },
     
     { 133, "torch", 0.0f, 0.0f, false, 14, false, false, false, true, true, BlockUse::None, 0, 0 },
+    
+    { 134, "chest", 2.5f, 2.5f, false, 0, false, false, false, false, true, BlockUse::Chest, 2, 0 },
 };
-inline constexpr int kBlockCount = 134;
+inline constexpr int kBlockCount = 135;
 
 inline const mc::ItemProps kItems[] = {
     
@@ -546,6 +548,8 @@ inline const mc::ItemProps kItems[] = {
     { 131, "red_bed", 1, 0, ToolClass::None, 0, 0.0f, 0.0f, 0, 0.0f, false, 32, 0 },
     
     { 133, "torch", 64, 0, ToolClass::None, 0, 0.0f, 0.0f, 0, 0.0f, false, 32, 0 },
+    
+    { 134, "chest", 64, 0, ToolClass::None, 0, 0.0f, 0.0f, 0, 0.0f, false, 32, 300 },
     
     { 1000, "wooden_shovel", 1, 59, ToolClass::Shovel, 0, 2.0f, 1.5f, 0, 0.0f, false, 32, 200 },
     

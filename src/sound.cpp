@@ -212,7 +212,7 @@ struct BlockSoundInfo {
 
 #define BS(v, p, name) { (v), (p), "block." name ".break", "block." name ".place", "block." name ".hit" }
 
-static const BlockSoundInfo g_blockSound[134] = {
+static const BlockSoundInfo g_blockSound[135] = {
     
     BS(1.0f, 1.0f, "grass"),
     
@@ -346,6 +346,8 @@ static const BlockSoundInfo g_blockSound[134] = {
     BS(1.0f, 1.0f, "wood"),
     
     BS(1.0f, 1.0f, "wood"),
+    
+    BS(1.0f, 1.0f, "wood"),
 };
 
 #undef BS
@@ -450,6 +452,8 @@ bool Init(const std::wstring& mcRoot) {
         "entity.generic.eat", "entity.player.burp",
         "entity.player.hurt", "entity.player.death",
         "entity.player.big_fall", "entity.player.small_fall",
+        
+        "block.chest.open", "block.chest.close",
     };
     std::wstring objectsDir = mcRoot + L"\\assets\\objects";
     int nEvents = 0, nVariants = 0;
@@ -591,7 +595,7 @@ static void PlayVariant(const char* ev, float volume, float pitch) {
 
 void PlayBlockSound(int defId, bool isBreak) {
     if (!g_ready) { if (++g_playDbg <= 48) Slog("[sound] play skipped: not ready"); return; }
-    if (defId < 0 || defId >= 134) { if (++g_playDbg <= 48) Slog("[sound] play skipped: bad defId=%d", defId); return; }
+    if (defId < 0 || defId >= 135) { if (++g_playDbg <= 48) Slog("[sound] play skipped: bad defId=%d", defId); return; }
     const BlockSoundInfo& info = g_blockSound[defId];
     const char* ev = isBreak ? info.evBreak : info.evPlace;
 
@@ -607,7 +611,7 @@ void PlayBlockHitSound(int defId) {
     
     
     if (!g_ready) { if (++g_playDbg <= 48) Slog("[sound] hit skipped: not ready"); return; }
-    if (defId < 0 || defId >= 134) { if (++g_playDbg <= 48) Slog("[sound] hit skipped: bad defId=%d", defId); return; }
+    if (defId < 0 || defId >= 135) { if (++g_playDbg <= 48) Slog("[sound] hit skipped: bad defId=%d", defId); return; }
     const BlockSoundInfo& info = g_blockSound[defId];
     float volume = (info.volume + 1.0f) / 8.0f;
     float pitch = info.pitch * 0.5f;

@@ -7,6 +7,7 @@
 #include "brain.h"
 #include "globals.h"
 #include "log.h"
+#include "mcchat.h"
 
 
 
@@ -67,6 +68,7 @@ void BrainSay(const std::wstring& text, float dur, int depth) {
     std::wstring clean;
     if (!ParseSayTarget(text, target, clean)) { target = 0; clean = text; }
     if (clean.empty()) clean = text;
+    if (!clean.empty()) mcchat::PushChat(g_cur ? g_cur->name : L"", clean);   
     int heard = 0;
     if (g_cur) {
         

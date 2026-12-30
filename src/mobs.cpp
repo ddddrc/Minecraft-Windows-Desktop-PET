@@ -409,7 +409,7 @@ void RunZombieAttack(Mob& mb, const MobSense& s, float dt, float bs) {
     mb.attackCd = 1.0f;
     mb.attackT = 0.3f;
     if (!g_cur || !g_cur->alive || g_cur->surv.dead) return;
-    if (survival::Hurt(*g_cur, kZombieAttackDmg)) {
+    if (survival::Hurt(*g_cur, kZombieAttackDmg, 0.0f, survival::DamageCause::Zombie)) {
         const float kdir = (g_cur->p.x >= mb.x) ? 1.0f : -1.0f;
         g_cur->p.vx += kdir * 0.4f * 20.0f * bs;
     }
@@ -1123,7 +1123,7 @@ void ShovePlayerFromBlast(float cx, float cy, float reachPx, float bs) {
     g_p.vy -= falloff * kBlastLift * 20.0f * bs;
     const float impact = std::floor(falloff * (falloff * kBlastDamageScale * kCreeperRadius + 1.0f));
     if (impact > 0.0f && g_cur && g_cur->alive && !g_cur->surv.dead)
-        survival::Hurt(*g_cur, impact);
+        survival::Hurt(*g_cur, impact, 0.0f, survival::DamageCause::Creeper);
 }
 
 }   

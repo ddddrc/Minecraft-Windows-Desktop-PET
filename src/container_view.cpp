@@ -4,6 +4,7 @@
 #include "globals.h"
 #include "inventory.h"
 #include "furnace.h"
+#include "chest.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -100,13 +101,30 @@ void DrawContainerPanel(Renderer& r, Pet& pt, float px0, float py0, float py1, f
     pt.invRect[2] = px0 + 178.0f * hs;
     pt.invRect[3] = py1 + 2.0f * hs;
 
-    const int background = (pt.uiKind == 1) ? Renderer::GT_CRAFTING : Renderer::GT_FURNACE;
-    r.PushUiTex(px0, py0, px0 + 176.0f * hs, py1, 0.048f, background,
-                0.0f, 0.0f, 176.0f / 256.0f, 166.0f / 256.0f, A);
-    if (pt.uiKind == 2) PaintFurnaceGauges(r, pt, px0, py0, hs, A);
+    if (pt.uiKind == 3) {
+        
+        
+        const int rows = std::clamp(chest::SlotCountAt(pt.uiChestBand, pt.uiChestCol, pt.uiChestRow) / 9, 1, 6);
+        const float topH = (float)(rows * 18 + 17);
+        const float U = 176.0f / 256.0f;
+        r.PushUiTex(px0, py0, px0 + 176.0f * hs, py0 + topH * hs, 0.048f, Renderer::GT_CHEST,
+                    0.0f, 0.0f, U, topH / 256.0f, A);
+        r.PushUiTex(px0, py0 + topH * hs, px0 + 176.0f * hs, py0 + (topH + 96.0f) * hs, 0.048f,
+                    Renderer::GT_CHEST, 0.0f, 126.0f / 256.0f, U, 222.0f / 256.0f, A);
+        r.PushUiText(rows > 3 ? "Large Chest" : "Chest", px0 + 8.0f * hs, py0 + 6.0f * hs, hs,
+                     0.03f, A, 0.25f, 0.25f, 0.25f, false);
+        const float invLabelY = (float)(114 + rows * 18 - 94);
+        r.PushUiText("Inventory", px0 + 8.0f * hs, py0 + invLabelY * hs, hs,
+                     0.03f, A, 0.25f, 0.25f, 0.25f, false);
+    } else {
+        const int background = (pt.uiKind == 1) ? Renderer::GT_CRAFTING : Renderer::GT_FURNACE;
+        r.PushUiTex(px0, py0, px0 + 176.0f * hs, py1, 0.048f, background,
+                    0.0f, 0.0f, 176.0f / 256.0f, 166.0f / 256.0f, A);
+        if (pt.uiKind == 2) PaintFurnaceGauges(r, pt, px0, py0, hs, A);
+    }
 
-    InvMenuSlotPos slots[46];
-    const int count = InvMenuSlotPositions(pt, slots, 46);
+    InvMenuSlotPos slots[96];
+    const int count = InvMenuSlotPositions(pt, slots, 96);
     for (int i = 0; i < count; ++i) {
         ItemStack* st = InvMenuStack(pt, slots[i].menuSlot);
         if (!st || st->isEmpty()) continue;

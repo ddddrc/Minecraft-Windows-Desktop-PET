@@ -45,21 +45,22 @@ static bool IsFirstRunSetup();
 static int g_tab = 4;
 static int g_hoverTab = -1;            
 struct TabDef { RECT r; const wchar_t* name; };
-static TabDef g_tabs[7] = {
-    { { 206, 8, 278, 38 }, L"总览" },
-    { { 278, 8, 350, 38 }, L"宠物" },
-    { { 350, 8, 422, 38 }, L"操控" },
-    { { 422, 8, 494, 38 }, L"AI 配置" },
-    { { 494, 8, 566, 38 }, L"对话" },
-    { { 566, 8, 638, 38 }, L"调试" },
-    { { 638, 8, 766, 38 }, L"宠物状态" },
+static TabDef g_tabs[8] = {
+    { { 206, 8, 272, 38 }, L"总览" },
+    { { 272, 8, 338, 38 }, L"宠物" },
+    { { 338, 8, 404, 38 }, L"操控" },
+    { { 404, 8, 470, 38 }, L"AI 配置" },
+    { { 470, 8, 536, 38 }, L"对话" },
+    { { 536, 8, 602, 38 }, L"调试" },
+    { { 602, 8, 684, 38 }, L"宠物状态" },
+    { { 684, 8, 766, 38 }, L"营地" },
 };
 
 static HWND g_tabRoot = nullptr;   
 static BOOL CALLBACK TabEnumProc(HWND h, LPARAM lp) {
     if (GetParent(h) != g_tabRoot) return TRUE;   
     LONG_PTR pg = GetWindowLongPtrW(h, GWLP_USERDATA);
-    if (pg >= 0 && pg <= 6) {
+    if (pg >= 0 && pg <= 7) {
         bool show = ((int)lp == (int)pg);
         bool vis = (GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE) != 0;
         if (vis != show) {
@@ -84,6 +85,10 @@ static const TrItem kTr[] = {
     { L"总览", L"Overview", L"概要" }, { L"宠物", L"Pet", L"ペット" }, { L"操控", L"Controls", L"操作" },
     { L"AI 配置", L"AI", L"AI 設定" }, { L"对话", L"Chat", L"チャット" }, { L"调试", L"Debug", L"デバッグ" },
     { L"宠物状态", L"Pet Status", L"ペット状態" },
+    { L"营地", L"Camp", L"キャンプ" },
+    { L"营地 · 玩家模式 / 需求看板", L"Camp · Player Mode / Needs", L"キャンプ · プレイヤーモード / 必要物資" },
+    { L"进入玩家模式", L"Enter Player Mode", L"プレイヤーモード開始" },
+    { L"退出玩家模式", L"Exit Player Mode", L"プレイヤーモード終了" },
     
     { L"运行状态", L"Status", L"実行状態" },
     { L"Pet 连接", L"Pet Link", L"Pet 接続" },
@@ -123,6 +128,7 @@ static const TrItem kTr[] = {
     { L"读取存档", L"Load Save", L"読込" },
     { L"控件透视", L"Control Overlay", L"コントロール透視" },
     { L"渲染帧率限制", L"FPS Limit", L"フレームレート制限" },
+    { L"MC 消息栏", L"MC Chat Bar", L"MC チャットバー" },
     
     { L"AI 自主模式（当前选中宠物）", L"Autonomous AI (Selected Pet)", L"自律 AI（選択中のペット）" },
     { L"AI Mode", L"AI Mode", L"AI モード" },
@@ -248,6 +254,15 @@ static const wchar_t* TrStatic(const wchar_t* zh) {
     if (wcsncmp(zh, L"World View：", 8) == 0)
         return L3(zh, L"World View: open standalone world preview; Textured View: real textures in preview; Control Overlay: show desktop control borders for automation.",
                   L"World View：独立したワールドプレビューを開く。Textured View：プレビューに実テクスチャを使用。Control Overlay：自動化用にデスクトップコントロール枠を表示。");
+    if (wcsncmp(zh, L"MC 消息栏：", 6) == 0)
+        return L3(zh, L"MC Chat Bar: Minecraft-style messages at the bottom-left ground line (above the taskbar): pet join/leave and chat lines; toggle takes effect immediately.",
+                  L"MC チャットバー：画面左下の地面ライン（タスクバー上）に Minecraft 風の参加/退出・チャット行を表示。切替は即時反映。");
+    if (wcsncmp(zh, L"营地：", 3) == 0)
+        return L3(zh, L"Camp: deliver supplies through real chests in the world. Click \u201cEnter Player Mode\u201d (independent from pet control): LMB places the block selected in the palette (Shift+LMB places in foreground), RMB on a chest opens it, RMB elsewhere breaks a block (Shift+RMB force-breaks a chest), Esc closes the chest / exits. Pick items from the creative palette and click chest slots to deposit them. AI-mode Survival pets still chop/mine/craft/smelt/eat/sleep, and withdraw what they need from world chests.",
+                  L"キャンプ：物資は世界中のチェストで受け渡します。「プレイヤーモード開始」を押すと（ペット操作とは独立）：左クリックでパレット選択ブロックを設置（Shift+左クリックで前景）、チェストを右クリックで開き、それ以外を右クリックで破壊（Shift+右クリックでチェスト強制破壊）、Esc でチェストを閉じる／終了。クリエイティブパレットからアイテムを取り、チェストのスロットをクリックして投入します。AI モード + サバイバルのペットは実際に伐採・採掘・クラフト・製錬・食事・睡眠し、必要な物資を世界のチェストから取り出します。");
+    if (wcsncmp(zh, L"箱子内容随会话存档保存", 8) == 0)
+        return L3(zh, L"Chest contents are saved with the session snapshot (session.sav); the player panel never takes over pet control.",
+                  L"チェストの中身はセッションスナップショット（session.sav）と一緒に保存されます。プレイヤーパネルはペット操作を奪いません。");
     if (wcsncmp(zh, L"第一人称相机：", 7) == 0)
         return L3(zh, L"First-Person Cam: view the world through the selected pet's eyes; switching pets on the left switches the camera (press V in the view window to toggle).",
                   L"一人称カメラ：選択中のペットの目線で世界を見る。左でペットを切り替えるとカメラも追従（ビューウィンドウで V キーでも切替）。");
@@ -311,9 +326,9 @@ static void ApplyI18nRegistry() {
         SetWindowTextW(e.first, TrStatic(e.second.c_str()));
     }
 }
-static const wchar_t* kTabZh[7] = { L"总览", L"宠物", L"操控", L"AI 配置", L"对话", L"调试", L"宠物状态" };
+static const wchar_t* kTabZh[8] = { L"总览", L"宠物", L"操控", L"AI 配置", L"对话", L"调试", L"宠物状态", L"营地" };
 static void RefreshTabNames() {   
-    for (int i = 0; i < 7; ++i) g_tabs[i].name = TrStatic(kTabZh[i]);
+    for (int i = 0; i < 8; ++i) g_tabs[i].name = TrStatic(kTabZh[i]);
 }
 static void LoadLang() {
     char buf[16]{};
@@ -403,9 +418,9 @@ static bool IpcQuery() {
     
     
     wchar_t* p = buf + 4;
-    long long v[23]{};
+    long long v[24]{};
     static int s_fail = 0;                 
-    for (int i = 0; i < 23; ++i) {         
+    for (int i = 0; i < 24; ++i) {         
         wchar_t* endp = nullptr;
         v[i] = wcstoll(p, &endp, 10);
         if (!endp || *endp != L'|') { if (++s_fail >= 2) g_have = false; return false; }
@@ -430,6 +445,7 @@ static bool IpcQuery() {
     g_st.viewFpOn = (unsigned long)(v[20] != 0);
     g_st.viewPetId = (long)v[21];
     g_st.saveSessionOn = (unsigned long)(v[22] != 0);
+    g_st.mcChatOn = (unsigned long)(v[23] != 0);
     lstrcpynW(g_st.name, p, 64);
     g_have = true;
     return true;
@@ -518,7 +534,7 @@ struct PetStatusRec {
     int slot = 0, handCnt = 0, invCnt = 0, carriedCnt = 0;
     float need = 0, needCd = 0, replyCd = 0, eventCd = 0;
     std::wstring gm;
-    float hp = 20.0f, sat = 0.0f;
+    float hp = 20.0f, sat = 0.0f, sleepy = 0.0f;
     int food = 20;
     std::wstring gaze = L"无";
     int rel[5] = {};
@@ -620,6 +636,7 @@ static void ParsePetStatus(const std::wstring& text) {
         r.hp = PsGetFloat(kv, L"hp", 20.0f);
         r.food = PsGetInt(kv, L"food", 20);
         r.sat = PsGetFloat(kv, L"sat", 0.0f);
+        r.sleepy = PsGetFloat(kv, L"sleep", 0.0f);
         r.need = PsGetFloat(kv, L"need");
         r.needCd = PsGetFloat(kv, L"needCd");
         r.replyCd = PsGetFloat(kv, L"replyCd");
@@ -667,7 +684,7 @@ static COLORREF StatValueColor(int id) {
     case 2127: return r.autoHold ? blue : gray;
     case 2139: return r.need >= 70.0f ? orange : (r.need >= 40.0f ? blue : dark);
     case 2147: return r.gm == L"survival" ? orange : blue;   
-    case 2148: return r.hp <= 6.0f ? red : (r.food <= 6 ? orange : dark);
+    case 2148: return r.hp <= 6.0f ? red : (r.food <= 6 || r.sleepy >= 70.0f ? orange : dark);
     default: return dark;
     }
 }
@@ -732,8 +749,8 @@ static void UpdateStatusCards() {
     swprintf_s(b, L"%d / 9", r.invCnt); StatSetText(2137, b);
     StatSetText(2147, r.gm == L"survival" ? L3(L"生存", L"Survival", L"サバイバル")
                                           : L3(L"创造", L"Creative", L"クリエイティブ"));
-    swprintf_s(b, L"HP %.0f/20  饱食 %d/20  饱和 %.0f",
-               (double)r.hp, r.food, (double)r.sat);
+    swprintf_s(b, L"HP %.0f/20  饱食 %d/20  饱和 %.0f  睡眠 %.0f/100",
+               (double)r.hp, r.food, (double)r.sat, (double)r.sleepy);
     StatSetText(2148, b);
     if (r.carried.empty()) wcscpy_s(b, L"—");
     else swprintf_s(b, L"%ls x%d", r.carried.c_str(), r.carriedCnt);
@@ -779,11 +796,49 @@ static void RequestPetStatus() {
 }
 
 
+static void RequestCamp() {
+    HWND txt = GetDlgItem(g_self, 2095);
+    if (!txt) return;
+    HWND h = FindWindowExW(nullptr, nullptr, L"PET_CAMP", nullptr);
+    if (!h) {
+        SetTextIfChanged(txt, L3(L"等待 pet 运行…\r\n", L"Waiting for pet to run...\r\n", L"pet の起動を待機中…\r\n"));
+        return;
+    }
+    static wchar_t s_campBuf[8192];
+    int n = GetWindowTextW(h, s_campBuf, 8192);
+    if (n <= 0) {
+        SetTextIfChanged(txt, L3(L"等待 pet 刷新世界箱子与需求…\r\n", L"Waiting for pet chest & needs data...\r\n", L"pet のチェスト・必要物資情報を待機中…\r\n"));
+        return;
+    }
+    std::wstring raw(s_campBuf, (size_t)n);
+    std::wstring text;   
+    text.reserve(raw.size() + 32);
+    for (wchar_t ch : raw) {
+        if (ch == L'\r') continue;
+        if (ch == L'\n') text += L"\r\n";
+        else text += ch;
+    }
+    int curLen = GetWindowTextLengthW(txt);
+    if (curLen == (int)text.size()) {
+        std::wstring cur((size_t)curLen + 1, L'\0');
+        GetWindowTextW(txt, cur.data(), curLen + 1);
+        cur.resize((size_t)curLen);
+        if (cur == text) return;
+    }
+    int first = (int)SendMessageW(txt, EM_GETFIRSTVISIBLELINE, 0, 0);
+    SendMessageW(txt, WM_SETREDRAW, FALSE, 0);
+    SetWindowTextW(txt, text.c_str());
+    if (first > 0) SendMessageW(txt, EM_LINESCROLL, 0, first);
+    SendMessageW(txt, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(txt, nullptr, FALSE);
+}
+
+
 static bool IsGlobalKey(const char* sec, const char* key) {
     if (strcmp(sec, "pet") != 0) return false;
     return !strcmp(key, "mcPath") || !strcmp(key, "viewWin") || !strcmp(key, "viewTex") ||
            !strcmp(key, "viewFp") || !strcmp(key, "saveSession") || !strcmp(key, "overlay") ||
-           !strcmp(key, "fpsMode") || !strcmp(key, "debugOn") || !strcmp(key, "debugMs");
+           !strcmp(key, "mcChat") || !strcmp(key, "fpsMode") || !strcmp(key, "debugOn") || !strcmp(key, "debugMs");
 }
 static std::string CfgPathA(int petId) {
     petcfg::EnsurePetDirs(petId);
@@ -1051,7 +1106,7 @@ static void CopyTextToClipboard(HWND hwnd, const std::wstring& text) {
 static struct {
     bool cape = false, capeOF = true, hitbox = false, grab = true;
     bool pinTop = false, rbtn = false, viewWin = true, viewTex = true, viewFp = false, aiMode = false;
-    bool overlay = false, saveSession = false;
+    bool overlay = false, saveSession = false, mcChat = true;
     bool thinking = true, agent = false;   
     float tagScale = 1.0f;
     std::wstring name;
@@ -1075,6 +1130,7 @@ static void LoadIniState() {
     g_ini.viewFp  = SecInt(gSec, "viewFp", 0) != 0;   
     g_ini.saveSession = SecInt(gSec, "saveSession", 0) != 0;   
     g_ini.overlay = SecInt(gSec, "overlay", 0) != 0;
+    g_ini.mcChat = SecInt(gSec, "mcChat", 1) != 0;             
     g_ini.aiMode  = SecInt(aiSec, "mode", 0) != 0;
     g_ini.thinking = SecInt(chSec, "thinking", 1) != 0;
     g_ini.agent    = SecInt(chSec, "agent", 0) != 0;
@@ -1113,6 +1169,7 @@ static void ReflectSt(DWORD cmd, bool on) {
     case IPC_VIEWFP:  g_st.viewFpOn = on ? 1 : 0; break;
     case IPC_SESSION: g_st.saveSessionOn = on ? 1 : 0; break;
     case IPC_OVERLAY: g_st.overlayOn = on ? 1 : 0; break;
+    case IPC_MCCHAT:  g_st.mcChatOn = on ? 1 : 0; break;
     case IPC_AIMODE:  g_st.aiMode = on ? 1 : 0; break;
     default: break;
     }
@@ -1200,12 +1257,12 @@ static void SyncUi() {
     mix((uint64_t)g_st.tagScaleX10);
     mix((uint64_t)g_st.viewOn); mix((uint64_t)g_st.viewTexOn); mix((uint64_t)g_st.aiMode);
     mix((uint64_t)g_st.overlayOn); mix((uint64_t)g_st.viewFpOn); mix((uint64_t)g_st.viewPetId);
-    mix((uint64_t)g_st.saveSessionOn);
+    mix((uint64_t)g_st.saveSessionOn); mix((uint64_t)g_st.mcChatOn);
     for (const wchar_t* p = g_st.name; *p; ++p) mix((uint64_t)(unsigned)*p);
     mix((uint64_t)g_ini.cape); mix((uint64_t)g_ini.capeOF); mix((uint64_t)g_ini.hitbox);
     mix((uint64_t)g_ini.grab); mix((uint64_t)g_ini.pinTop); mix((uint64_t)g_ini.rbtn);
     mix((uint64_t)g_ini.viewWin); mix((uint64_t)g_ini.viewTex); mix((uint64_t)g_ini.viewFp);
-    mix((uint64_t)g_ini.overlay); mix((uint64_t)g_ini.saveSession);
+    mix((uint64_t)g_ini.overlay); mix((uint64_t)g_ini.saveSession); mix((uint64_t)g_ini.mcChat);
     mix((uint64_t)g_ini.aiMode); mix((uint64_t)g_ini.thinking); mix((uint64_t)g_ini.agent);
     mix((uint64_t)(int)(g_ini.tagScale * 10.0f + 0.5f));
     for (const wchar_t* p = g_ini.name.c_str(); *p; ++p) mix((uint64_t)(unsigned)*p);
@@ -2725,12 +2782,13 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         flatBtn(L"World View", 32, 388, 172, 28, 2020);
         flatBtn(L"Textured View", 214, 388, 172, 28, 2021);
         flatBtn(L"第一人称相机", 396, 388, 172, 28, 2023);
-        flatBtn(L"控件透视", 32, 422, 256, 28, 2022);
-        label(300, 426, L"渲染帧率限制", 140);
+        flatBtn(L"控件透视", 32, 422, 172, 28, 2022);
+        flatBtn(L"MC 消息栏", 214, 422, 172, 28, 2027);
+        label(396, 426, L"渲染帧率限制", 172);
         {
             HWND fpsCmb = setpg(CreateWindowExW(0, L"COMBOBOX", L"",
                                                 WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_TABSTOP,
-                                                OX + 300, 444, 256, 200, hwnd, (HMENU)2064, nullptr, nullptr));
+                                                OX + 396, 444, 172, 200, hwnd, (HMENU)2064, nullptr, nullptr));
             for (const wchar_t* s : { L"30 FPS", L"60 FPS", L"垂直同步", L"无限制（不建议）" })
                 SendMessageW(fpsCmb, CB_ADDSTRING, 0, (LPARAM)s);
             SendMessageW(fpsCmb, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -2740,8 +2798,10 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (m < 0 || m > 3) m = 2;
             SendMessageW(fpsCmb, CB_SETCURSEL, (WPARAM)m, 0);
         }
-        note(32, 460, 256, 76, 0,
-             L"World View：打开独立世界预览窗口；Textured View：预览窗使用真实材质；控件透视：显示桌面控件边框，便于桌面自动化定位。");
+        note(32, 460, 256, 36, 0,
+             L"World View：世界预览窗；Textured View：真实材质；控件透视：显示桌面控件边框。");
+        note(32, 500, 256, 36, 0,
+             L"MC 消息栏：屏幕左下角（任务栏地面线）显示小人加入/退出与聊天消息。");
         note(300, 476, 256, 58, 0,
              L"帧率：垂直同步最顺滑；30 / 60 更省电；无限制耗电更高。离线修改下次启动生效。");
         note(32, 540, 536, 36, 0,
@@ -2932,6 +2992,23 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         
         pg = 7;
+        group(L"营地 · 玩家模式 / 需求看板", 16, 46, 568, 562);
+        flatBtn(L"进入玩家模式", 32, 72, 150, 30, 2031);
+        flatBtn(L"退出玩家模式", 192, 72, 150, 30, 2032);
+        note(32, 110, 536, 62, 0,
+             L"营地：投放资源改用世界里的箱子 —— 点“进入玩家模式”（独立玩法，不操控小人）：左键空地放置调色板选中的方块（Shift+左键放前景），右键箱子打开箱子界面，在调色板取物品后点箱子槽位放入；右键非箱子方块拆除（Shift+右键强制拆箱）；Esc 关箱 / 退出。AI 模式 + 生存模式的小人会真实砍树、挖石/矿、3×3 合成、造熔炉烧炼、做火把；缺料时自动从世界箱子里领取，并在这里和 MC 消息栏喊需求。");
+        {
+            HWND campTxt = setpg(CreateWindowExW(0, L"EDIT", L"",
+                                                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_BORDER | ES_READONLY |
+                                                 ES_MULTILINE | ES_AUTOVSCROLL,
+                                                 OX + 32, 178, 536, 398, hwnd, (HMENU)2095, nullptr, nullptr));
+            SendMessageW(campTxt, WM_SETFONT, (WPARAM)g_fontMsg, TRUE);
+            SetWindowTextW(campTxt, L3(L"等待 pet 运行…\r\n", L"Waiting for pet to run...\r\n", L"pet の起動を待機中…\r\n"));
+        }
+        note(32, 582, 536, 20, 0, L"箱子内容随会话存档保存（session.sav）；箱子界面只在玩家模式下显示，不占用小人操控。");
+
+        
+        pg = 8;
         auto sideStatic = [&](int x, int y, int w, int h2, const wchar_t* t, int id, HFONT f, DWORD st) {
             HWND s = CreateWindowExW(0, L"STATIC", t, WS_CHILD | WS_VISIBLE | st,
                                      x, y, w, h2, hwnd, (HMENU)(INT_PTR)id, nullptr, nullptr);
@@ -2966,7 +3043,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         
         note(16, 650, 536, 28, 0, L"WinCraft Control 配置保存在 %APPDATA%\\WinCraft\\pets\\<编号>\\config.ini");
 
-        if (g_tab < 0 || g_tab > 6) g_tab = 4;
+        if (g_tab < 0 || g_tab > 7) g_tab = 4;
         SetTab(hwnd, g_tab);                 
         IpcQuery();                          
         RefreshComboTexts(hwnd);             
@@ -2988,6 +3065,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             LoadIniState();   
             SyncUi();
             RequestPetStatus();   
+            if (g_tab == 7) RequestCamp();   
         }
         
         if (wp == 2 && g_dbgOn && g_tab == 5 && g_have) RequestDebug();
@@ -3031,7 +3109,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             DeleteObject(cardSepBr);
             DeleteObject(cardBr);
         }
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             RECT r = g_tabs[i].r;
             bool active = i == g_tab;
             HBRUSH bg = CreateSolidBrush(active ? RGB(255, 255, 255)
@@ -3055,12 +3133,13 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN: { 
         POINT pt{ (short)LOWORD(lp), (short)HIWORD(lp) };
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             RECT r = g_tabs[i].r;
             if (pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom) {
                 SetTab(hwnd, i);
                 if (i == 5 && g_dbgOn && g_have) RequestDebug();   
                 if (i == 6) RequestPetStatus();                    
+                if (i == 7) RequestCamp();                         
                 break;
             }
         }
@@ -3221,6 +3300,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (d->CtlID == 2022) on = g_have ? g_st.overlayOn != 0 : g_ini.overlay;
         if (d->CtlID == 2023) on = g_have ? g_st.viewFpOn != 0 : g_ini.viewFp;
         if (d->CtlID == 2024) on = g_have ? g_st.saveSessionOn != 0 : g_ini.saveSession;
+        if (d->CtlID == 2027) on = g_have ? g_st.mcChatOn != 0 : g_ini.mcChat;
         if (d->CtlID == 2035) on = LiveCtl() ? g_st.aiMode != 0 : g_ini.aiMode;
         if (d->CtlID == 2009) on = (g_manualPet == g_selPet);   
         if (d->CtlID == 2061) on = g_dbgOn;                    
@@ -3233,7 +3313,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt{ (short)LOWORD(lp), (short)HIWORD(lp) };
         int ht = -1;
         if (pt.y >= 8 && pt.y <= 38)
-            for (int i = 0; i < 7; ++i)
+            for (int i = 0; i < 8; ++i)
                 if (pt.x >= g_tabs[i].r.left && pt.x < g_tabs[i].r.right) { ht = i; break; }
         if (ht != g_hoverTab) { g_hoverTab = ht; InvalidateRect(hwnd, nullptr, FALSE); }
         HWND h = ChildWindowFromPoint(hwnd, pt);
@@ -3419,6 +3499,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case 2022: Tg(IPC_OVERLAY,  g_have ? g_st.overlayOn != 0 : g_ini.overlay,  "overlay");    InvalidateRect((HWND)lp, nullptr, FALSE); break;
         case 2023: Tg(IPC_VIEWFP,   g_have ? g_st.viewFpOn != 0 : g_ini.viewFp,   "viewFp");     InvalidateRect((HWND)lp, nullptr, FALSE); break;
         case 2024: Tg(IPC_SESSION,  g_have ? g_st.saveSessionOn != 0 : g_ini.saveSession, "saveSession"); InvalidateRect((HWND)lp, nullptr, FALSE); break;
+        case 2027: Tg(IPC_MCCHAT,   g_have ? g_st.mcChatOn != 0 : g_ini.mcChat, "mcChat"); InvalidateRect((HWND)lp, nullptr, FALSE); break;
         case 2025:   
             if (!IpcSendD(IPC_SAVE, 0)) MessageBoxW(hwnd, L"保存失败：请确认宠物主程序正在运行。", L"会话存档", MB_ICONINFORMATION);
             break;
@@ -3427,6 +3508,27 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             MB_ICONQUESTION | MB_YESNO) == IDYES) {
                 if (!IpcSendD(IPC_LOAD, 0))
                     MessageBoxW(hwnd, L"读取失败：请确认宠物主程序正在运行且已有存档。", L"会话存档", MB_ICONINFORMATION);
+            }
+            break;
+        case 2031:   
+            if (IpcSendD(IPC_USERMODE, 1)) {
+                AppendInfo(L3(L"已进入玩家模式：在世界里左键放方块、右键开箱子/拆方块，Esc 退出",
+                              L"Player Mode on: LMB place, RMB open chest / break, Esc to exit",
+                              L"プレイヤーモード開始：左クリック設置、右クリックでチェスト／破壊、Esc で終了"));
+            } else {
+                AppendInfo(L3(L"进入玩家模式失败：pet.exe 未运行或未响应",
+                              L"Failed to enter Player Mode: pet.exe is not running or not responding",
+                              L"プレイヤーモード開始失敗：pet.exe が起動していないか応答しません"));
+            }
+            break;
+        case 2032:   
+            if (IpcSendD(IPC_USERMODE, 0)) {
+                AppendInfo(L3(L"已退出玩家模式", L"Player Mode off", L"プレイヤーモード終了"));
+                RequestCamp();
+            } else {
+                AppendInfo(L3(L"退出玩家模式失败：pet.exe 未运行或未响应",
+                              L"Failed to exit Player Mode: pet.exe is not running or not responding",
+                              L"プレイヤーモード終了失敗：pet.exe が起動していないか応答しません"));
             }
             break;
         case 2035: Tg(IPC_AIMODE,   LiveCtl() ? g_st.aiMode != 0 : g_ini.aiMode,      "mode", "ai"); InvalidateRect((HWND)lp, nullptr, FALSE); break;
@@ -3792,6 +3894,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int n8 = WideCharToMultiByte(CP_UTF8, 0, txt + a, b - a, nullptr, 0, nullptr, nullptr);
                 std::string u8((size_t)(n8 > 0 ? n8 : 0), '\0');
                 if (n8 > 0) WideCharToMultiByte(CP_UTF8, 0, txt + a, b - a, u8.data(), n8, nullptr, nullptr);
+                chatcore::NotifyUserChat(u8);                          
                 g_groupChat.busy = true;
                 g_groupBusyMask = 0;
                 for (int i = 0; i < cnt; ++i) {
@@ -3832,6 +3935,7 @@ static LRESULT CALLBACK CtrlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int n8 = WideCharToMultiByte(CP_UTF8, 0, txt + a, b - a, nullptr, 0, nullptr, nullptr);
             std::string u8((size_t)(n8 > 0 ? n8 : 0), '\0');
             if (n8 > 0) WideCharToMultiByte(CP_UTF8, 0, txt + a, b - a, u8.data(), n8, nullptr, nullptr);
+            chatcore::NotifyUserChat(u8);   
             cs.busy = true;                 
             SyncUi();
             auto* t = new ChatTask{ pet, 0, std::move(u8) };

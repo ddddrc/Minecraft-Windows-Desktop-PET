@@ -29,20 +29,21 @@ public:
         if (!specified_) { col_ = g_caps.petCol() + g_p.facing; row_ = PetFootRow() + 1; }
         Glog("[%s] cell=(%d,%d) deep=%d own=%d\n", nm_, col_, row_, deep_, PetDeep());
         if (!Pick()) return;              
-        st_ = St::Walk; t_ = 0;
+        st_ = St::Walk; t_ = 0; waitAct_ = false; waitT_ = 0;
+        nav_.BeginOperate(col_, row_, deep_);   
     }
     bool tick(float dt) override {
         if (fail_) return false;
         t_ += dt;
         switch (st_) {
-        case St::Walk: {                  
-                                          
-            float dx = CenterX() - g_p.x;
-            float d = std::fabs(dx);
-            if (d >= PetBS() && d <= PetBS() * 1.25f) { st_ = St::Aim; t_ = 0; break; }
-            int toward = dx > 0 ? 1 : -1;
-            walkDir_ = d > PetBS() * 1.25f ? toward : -toward;   
-            if (t_ > 10.0f) { BrainSay(L"够不着那里…"); return false; }
+        case St::Walk: {
+            if (nav_.Tick(dt)) break;
+            if (nav_.Failed()) {
+                Glog("[%s] no path cell=(%d,%d) deep=%d\n", nm_, col_, row_, deep_);
+                BrainSay(L"那边过不去…");
+                return false;
+            }
+            st_ = St::Aim; t_ = 0;
             break; }
         case St::Aim: {                   
             g_p.AimAt(CenterX(), CenterY(), g_p.z - (deep_ ? 1.5f : 0.5f));
@@ -71,7 +72,7 @@ public:
         return true;
     }
     void input(ManualInput& in) const override {
-        if (st_ == St::Walk) { if (walkDir_ > 0) in.right = true; else in.left = true; }
+        if (st_ == St::Walk) nav_.Input(in);
     }
 protected:
     virtual bool Pick() = 0;              
@@ -86,7 +87,7 @@ protected:
     float t_ = 0;
     float waitT_ = 0;
     bool  waitAct_ = false;
-    int walkDir_ = 0;
+    NavPath nav_;
 };
 
 
@@ -104,6 +105,11 @@ protected:
         return true;
     }
     bool Act() override {
+        if (g_caps.blockAt(col_, row_, deep_) < 0) {
+            
+            Glog("[dig] done cell=(%d,%d) (already broken)\n", col_, row_);
+            return true;
+        }
         if (g_caps.breakAt(col_, row_, deep_ == 1)) return true;   
         if (g_cur && g_cur->gameMode == GameMode::Survival) {
             

@@ -4,8 +4,11 @@
 #include "registry.h"
 #include "dropitems.h"
 #include "mining.h"
+#include "chest.h"
 #include "sound.h"
+#include "particles.h"
 #include "log.h"
+#include "mcchat.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -75,11 +78,24 @@ void FinishEating(Pet& pt) {
          itemId, gainFood, (double)gainSat, sv.food, (double)sv.saturation, (double)sv.health);
 }
 
-void Die(Pet& pt);
+void Die(Pet& pt, DamageCause cause);
 
-void BroadcastDeath(Pet& pt) {
+
+std::wstring DeathMessageText(const Pet& pt, DamageCause cause) {
+    const std::wstring who = pt.name.empty() ? L"Steve" : pt.name;
+    switch (cause) {
+    case DamageCause::Fall:    return who + L"从高处摔了下来";   
+    case DamageCause::Starve:  return who + L"饿死了";           
+    case DamageCause::Zombie:  return who + L"被僵尸杀死了";     
+    case DamageCause::Creeper: return who + L"被苦力怕炸死了";   
+    default:                   return who + L"死了";             
+    }
+}
+
+void BroadcastDeath(Pet& pt, DamageCause cause) {
     State& sv = pt.surv;
     if (sv.dead) return;
+    mcchat::PushDeath(DeathMessageText(pt, cause));
     sv.dead = true;
     sv.deathTicks = 0;
     sv.deathAnimT = 0.0f;
@@ -92,8 +108,12 @@ void BroadcastDeath(Pet& pt) {
     mining::ResetMining(pt);
     pt.grabbing = false;
     pt.pendDown = false;
+    if (pt.invOpen && pt.uiKind == 3) chest::CloseAt(pt.uiChestBand, pt.uiChestCol, pt.uiChestRow);
     pt.invOpen = false;
+    pt.aiUiOpen = false;
     pt.uiKind = 0;
+    pt.uiChestBand = pt.uiChestCol = pt.uiChestRow = 0;
+    pt.uiFurnaceBand = pt.uiFurnaceCol = pt.uiFurnaceRow = 0;
     pt.hotbarA = 0.0f;
 
     auto scatterSlot = [&](ItemStack& st) {
@@ -111,7 +131,7 @@ void BroadcastDeath(Pet& pt) {
     Glog("[surv] pet%d died -> drops=%d\n", pt.id, ItemEntsCount());
 }
 
-void Die(Pet& pt) { BroadcastDeath(pt); }
+void Die(Pet& pt, DamageCause cause) { BroadcastDeath(pt, cause); }
 
 void ProcessEatingTick(Pet& pt) {
     State& sv = pt.surv;
@@ -128,8 +148,11 @@ void ProcessEatingTick(Pet& pt) {
     const int used = duration - sv.eatRemaining;
     const int wait = (int)((float)duration * 0.21875f);
     ToneNoise& rng = Noise();
-    if (used > wait && (sv.eatRemaining % 4) == 0)
+    if (used > wait && (sv.eatRemaining % 4) == 0) {
+        
+        SpawnEatCrumbs(pt, sv.eatItem, 5);
         Sound::PlayEvent("entity.generic.eat", rng.Next() < 0.5f ? 0.5f : 1.0f, rng.Tri(1.0f, 0.2f));
+    }
     --sv.eatRemaining;
     if (sv.eatRemaining <= 0) FinishEating(pt);
 }
@@ -167,7 +190,7 @@ bool IsStarving(const Pet& pt) { return pt.surv.food <= 0; }
 
 void ApplyStarveDamage(Pet& pt) {
     State& s = pt.surv;
-    if (s.health > 1.0f) Hurt(pt, 1.0f, 0.0f);
+    if (s.health > 1.0f) Hurt(pt, 1.0f, 0.0f, DamageCause::Starve);
 }
 
 
@@ -274,13 +297,13 @@ HurtOutcome ApplyInvulnerability(Pet& pt, float amount) {
 }
 
 
-bool ApplyDamage(Pet& pt, float applied, float foodExhaustion) {
+bool ApplyDamage(Pet& pt, float applied, float foodExhaustion, DamageCause cause) {
     State& s = pt.surv;
     s.health -= applied;
     if (foodExhaustion > 0.0f) AddExhaustion(pt, foodExhaustion);
     if (s.health <= 0.0f) {
         s.health = 0.0f;
-        Die(pt);
+        Die(pt, cause);
         return true;
     }
     return false;
@@ -297,7 +320,7 @@ void EmitFeedback(Pet& pt, float amount, float applied, bool fullFeedback) {
 
 }   
 
-bool Hurt(Pet& pt, float amount, float foodExhaustion) {
+bool Hurt(Pet& pt, float amount, float foodExhaustion, DamageCause cause) {
     if (pt.surv.dead || pt.gameMode == GameMode::Creative) return false;
     if (amount < 0.0f) amount = 0.0f;
     if (std::isnan(amount) || std::isinf(amount)) amount = 1000.0f;
@@ -309,7 +332,7 @@ bool Hurt(Pet& pt, float amount, float foodExhaustion) {
 
     const HurtOutcome outcome = ApplyInvulnerability(pt, amount);
     if (outcome.ignored) return false;
-    if (ApplyDamage(pt, outcome.applied, foodExhaustion)) return true;
+    if (ApplyDamage(pt, outcome.applied, foodExhaustion, cause)) return true;
     EmitFeedback(pt, amount, outcome.applied, outcome.fullFeedback);
     return true;
 }
@@ -327,7 +350,7 @@ void OnLanded(Pet& pt, float fallDist, int blockId) {
     }
     Sound::PlayEvent(dmg > 4 ? "entity.player.big_fall" : "entity.player.small_fall", 1.0f, 1.0f);
     Glog("[surv] fall %.2f blocks (block=%d) -> dmg=%d\n", (double)fallDist, blockId, dmg);
-    Hurt(pt, (float)dmg, 0.0f);
+    Hurt(pt, (float)dmg, 0.0f, DamageCause::Fall);
 }
 
 void FrameUpdate(Pet& pt, float dt) {
@@ -350,6 +373,20 @@ void Tick20(Pet& pt) {
     ProcessEatingTick(pt);
     if (s.dead) return;
     ProcessFoodMeter(pt);
+    
+    if (pt.gameMode == GameMode::Survival && !s.dead) {
+        if (pt.p.sleeping) {
+            ++s.sleepTicks;
+            s.sleepiness = std::max(0.0f, s.sleepiness - kSleepRecoverRate * 0.05f);
+            if (s.sleepTicks >= kMinSleepTicks && s.sleepiness <= 8.0f) {
+                Glog("[surv] pet%d woke naturally (sleepiness=%.1f)\n", pt.id, (double)s.sleepiness);
+                pt.brain.clear();   
+            }
+        } else {
+            s.sleepTicks = 0;
+            s.sleepiness = std::min(kMaxSleepiness, s.sleepiness + kSleepAwakeRate * 0.05f);
+        }
+    }
 }
 
 void SetHealth(Pet& pt, float v) {
@@ -362,7 +399,7 @@ void SetHealth(Pet& pt, float v) {
         return;
     }
     s.health = std::clamp(v, 0.0f, kMaxHealth);
-    if (s.health <= 0.0f) Die(pt);
+    if (s.health <= 0.0f) Die(pt, DamageCause::Generic);
 }
 
 void SetFood(Pet& pt, int v) {
@@ -375,6 +412,10 @@ void SetFood(Pet& pt, int v) {
 void SetSaturation(Pet& pt, float v) {
     State& s = pt.surv;
     s.saturation = std::clamp(v, 0.0f, std::min(kMaxSaturation, (float)s.food));
+}
+
+void SetSleepiness(Pet& pt, float v) {
+    pt.surv.sleepiness = std::clamp(v, 0.0f, kMaxSleepiness);
 }
 
 }   

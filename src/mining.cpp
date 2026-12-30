@@ -101,6 +101,7 @@ float AdvanceProgress(Pet& pt, const mc::BlockProps* bp, MiningState& ms,
     }
     float step = TickBreakProgress(pt, bp, tool, false);
     if (step <= 0.0f) return -1.0f;
+    if (ms.ai) step *= 0.55f;   
     ms.progress += step;
     ++ms.ticks;
     return step;
@@ -323,13 +324,13 @@ const CachedTable& FetchLootTable(const char* vanilla) {
 
 
 double BlockInteractionRange(const Pet& pt) {
-    (void)pt;
-    return kBlockInteractionRange;
+    
+    return pt.gameMode == GameMode::Creative ? kCreativeBlockInteractionRange : kBlockInteractionRange;
 }
 
 double EntityInteractionRange(const Pet& pt) {
-    (void)pt;
-    return kEntityInteractionRange;
+    
+    return pt.gameMode == GameMode::Creative ? kCreativeEntityInteractionRange : kEntityInteractionRange;
 }
 
 bool InBlockInteractionRange(const Pet& pt, int col, int row, int deep, double buffer) {
@@ -659,8 +660,8 @@ void SelfCheck() {
     verify("tnt", false, false, 0.0f, "tnt", 1, 1);
     verify("torch", false, false, 0.0f, "torch", 1, 1);
 
-    Glog("[mining] spot ranges block=%.2f entity=%.2f (26.1 Attributes defaults, decision2)\n",
-         kBlockInteractionRange, kEntityInteractionRange);
+    Glog("[mining] spot ranges block survival=%.2f creative=%.2f entity survival=%.2f creative=%.2f (26.1 vanilla)\n",
+         kBlockInteractionRange, kCreativeBlockInteractionRange, kEntityInteractionRange, kCreativeEntityInteractionRange);
     const mc::BlockProps* stone = mc::BlockByVanilla("stone");
     const mc::BlockProps* obsidian = mc::BlockByVanilla("obsidian");
     const mc::ItemProps* wp = mc::ItemByVanilla("wooden_pickaxe");

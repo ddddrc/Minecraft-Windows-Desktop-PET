@@ -117,7 +117,9 @@ public:
         GT_FURNACE = 49,          
         GT_FURNACE_LIT = 50,      
         GT_FURNACE_BURN = 51,     
-        N_GUI_TEX = 52
+        
+        GT_CHEST = 52,
+        N_GUI_TEX = 53
     };
     
     void PushUiTex(float x0, float y0, float x1, float y1, float z, int tex,
@@ -137,7 +139,7 @@ public:
     
     void PushTag(float cx, float cy, float w, float h, float alpha = 1.0f);
     void EndFrame();
-    static const int N_BLOCK_DEF = 134;   
+    static const int N_BLOCK_DEF = 135;   
                                           
                                           
     
@@ -162,6 +164,9 @@ public:
     
     void PushItemSprite(int id, float cx, float cy, float w, float a, float z = 0.04f,
                         float rot = 0.0f);
+    
+    void PushItemCrumb(int id, float x0, float y0, float x1, float y1, float z, float a,
+                       float uoNorm, float voNorm);
     
     
     
@@ -222,6 +227,13 @@ public:
     
     void PushWBlockV(float x0, float y0, float z0, float x1, float y1, float z1, int defId,
                      const float vc[6][4][3], bool furnaceLit = false, int torchAttach = 0);
+    
+    
+    void PushWChest(float x0, float y0, float z0, float x1, float y1, float z1,
+                    float open, float lr, float lg, float lb, const float vc[6][4][3] = nullptr);
+    
+    
+    void PushChestHeld(const Mat4& m, float zScale, float a, float r, float g, float b);
     
     
     
@@ -444,6 +456,7 @@ private:
     std::vector<Vert> itemVerts[N_ITEM_DEF]; 
     BlockTex newItemTex[N_NEW_ITEM_DEF];     
     std::vector<Vert> newItemVerts[N_NEW_ITEM_DEF];   
+    std::vector<Vert> heldNewVerts[N_NEW_ITEM_DEF]; 
     std::vector<Vert> heldVerts[N_ITEM_DEF]; 
     std::vector<Vert> bowPullVerts[3];       
     std::vector<Vert> heldTridentVerts;      
@@ -460,6 +473,8 @@ private:
     std::vector<Vert> bedItemVerts;          
     BlockTex bedTex;                         
     std::vector<Vert> bedVerts;              
+    BlockTex chestAtlas;                     
+    std::vector<Vert> chestVerts;            
     BlockTex destroyTex[10];                 
     std::vector<Vert> destroyVerts[10];      
     int nBtex = 0;                 

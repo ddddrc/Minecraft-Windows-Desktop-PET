@@ -41,13 +41,18 @@
 #include "unifont.h"
 #include "uia.h"
 #include "overlay.h"
+#include "mcchat.h"
+#include "camp.h"
+#include "skills_phase0.h"
 #include "petcfg.h"
 #include "recipe.h"
 #include "furnace.h"
+#include "chest.h"
 #include "menu.h"
 #include "container_view.h"
 #include "session_codec.h"
 #include "falling_blocks.h"
+#include "skills_common.h"   
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002   
@@ -144,7 +149,7 @@ bool     g_foreReady = false;
 
 
 
-static const unsigned char g_blkCat[134] = {
+static const unsigned char g_blkCat[135] = {
     1,                                  
     1, 1, 0,                            
     0, 0, 0, 0, 0, 0, 0, 0, 0,          
@@ -168,14 +173,16 @@ static const unsigned char g_blkCat[134] = {
     0, 0, 0, 0, 0, 0, 0, 0,             
     0, 0, 0, 0, 0, 0, 0, 0,             
     0, 0, 0, 0,                         
-    2, 2, 2, 2,                         
+    2, 2, 1, 1,                         
     0,                                  
                                         
                                         
                                         
     2,                                  
     0,                                  
+    0,                                  
 };
+
 
 
 
@@ -185,9 +192,28 @@ static int TabItems(int tab, int* out, int cap) {
     int n = 0;
     auto push = [&](int id) { if (n < cap) out[n++] = id; };
     if (tab == 4) { for (int i = 0; i < 5; ++i) push(Renderer::ITEM_BASE + 46 + i); return n; }
+    if (tab == 5) {
+        for (int i = 0; i < Renderer::N_NEW_ITEM_DEF; ++i) {
+            const int id = Renderer::NEW_ITEM_BASE + i;
+            if (mc::ItemById(id)) push(id);
+        }
+        return n;
+    }
     if (tab <= 1) {
-        for (int i = 0; i < 134; ++i)
-            if (g_blkCat[i] == tab) push(i);
+        
+        static const int kFeatured[] = { 134, 123, 124, 133, 131 };
+        if (tab == 0) {
+            for (int id : kFeatured) if (g_blkCat[id] == 0) push(id);
+        }
+        for (int i = 0; i < 135; ++i) {
+            if (g_blkCat[i] != tab) continue;
+            if (tab == 0) {
+                bool dup = false;
+                for (int id : kFeatured) if (id == i) { dup = true; break; }
+                if (dup) continue;
+            }
+            push(i);
+        }
         return n;
     }
     if (tab == 2) { for (int i = 0; i < 28; ++i) push(Renderer::ITEM_BASE + i); return n; }
@@ -229,6 +255,26 @@ static bool IsAxe(int id)  { return ItemKind(id) == 2 && (id - Renderer::ITEM_BA
 static bool IsBow(int id)  { return id == Renderer::ITEM_BASE + 44; }
 static bool IsTrident(int id){ return id == Renderer::ITEM_BASE + 43; }
 static bool IsEgg(int id)  { return id >= Renderer::ITEM_BASE + 46 && id < Renderer::ITEM_BASE + 51; }
+
+
+
+
+
+static float EatItemBobModelPx(int heldId) {
+    if (!g_cur || !g_cur->surv.eating || g_cur->surv.eatRemaining <= 0) return 0.0f;
+    if (g_cur->surv.eatItem != heldId) return 0.0f;
+    const mc::ItemProps* fp = mc::ItemById(g_cur->surv.eatItem);
+    const float dur = (float)((fp && fp->consumeTicks > 0) ? (int)fp->consumeTicks : 32);
+    const float curr = (float)g_cur->surv.eatRemaining;
+    const float scaled = curr / dur;
+    if (scaled >= 0.8f) return 0.0f;
+    const float offBlocks = std::fabs(std::cos(curr / 4.0f * 3.14159265f) * 0.1f);
+    return offBlocks * 16.0f;   
+}
+static Mat4 EatApplyBob(const Mat4& hm, int heldId) {
+    const float bob = EatItemBobModelPx(heldId);
+    return bob == 0.0f ? hm : MatMul(hm, MatTranslation(0.0f, -bob, 0.0f));
+}
 
 
 
@@ -430,9 +476,12 @@ std::string SiblingContextUtf8(int petId, const char* facing) {
         
         int relLv = PetRelLevel(self->id, o.id);
         int relSc = PetRelScore(self->id, o.id);
+        const char* modeTxt = o.gameMode == GameMode::Survival
+            ? "生存（会饿会困，需自己找食物/床/工具；会向创造兄弟索要）"
+            : "创造（没有饥饿/睡眠等生存需求，可用丢弃物品的方式给予兄弟）";
         snprintf(buf, sizeof(buf),
-                 "- 小人 %d·%s：%s%s；直线距离 %.1f 格；关系：%s(%d)；%s；层级：%s；%s；状态：%s；手持：%s%s；%s\n",
-                 o.id, w2u(o.name).c_str(), dirTxt, yTxt, std::sqrt(sb.d2),
+                 "- 小人 %d·%s：%s；模式：%s%s；直线距离 %.1f 格；关系：%s(%d)；%s；层级：%s；%s；状态：%s；手持：%s%s；%s\n",
+                 o.id, w2u(o.name).c_str(), modeTxt, dirTxt, yTxt, std::sqrt(sb.d2),
                  w2u(std::wstring(PetRelLevelName(relLv))).c_str(), relSc, posTxt, layerTxt, bandTxt, state,
                  held, speech.c_str(), vis.c_str());
         out += buf;
@@ -443,7 +492,9 @@ std::string SiblingContextUtf8(int petId, const char* facing) {
            "即使当前朝向看不到，本段也给了他们的左右/高低/距离/深度带，"
            "可以 LOOK 对应方向、走过去找他们（跨带可用 BAND back/front 或 COME_TO）。他们听不到你的心理活动：想和他们说话要输出 SAY 动作行，"
            "定向说话用 SAY @编号 台词（@all 为全员）；他们开口时会自动看向说话的人。"
-           "关系等级：陌生/熟络/朋友/搭档——越亲近越愿意回应、跟随、靠近和主动分享；陌生则客气有分寸。）\n";
+           "关系等级：陌生/熟络/朋友/搭档——越亲近越愿意回应、跟随、靠近和主动分享；陌生则客气有分寸。"
+           "每行都标了兄弟的游戏模式：创造模式没有生存需求、物品无限，可以向它索要材料，它也会主动把物品丢成掉落物送给你；"
+           "赠送与道谢会影响关系值。）\n";
     
     if (!self->heardMsgs.empty()) {
         std::string recent;
@@ -694,7 +745,7 @@ static BOOL CALLBACK WinBoxEnumProc(HWND h, LPARAM lp) {
     GetClassNameW(h, cls, 64);
     if (!wcscmp(cls, L"PET_WINDOW") || !wcscmp(cls, L"PET_CONTROL") ||
         !wcscmp(cls, L"PET_WORLD") || !wcscmp(cls, L"PET_FORE") ||
-        !wcscmp(cls, L"PET_IPC") || !wcscmp(cls, L"PET_VIEW") ||
+        !wcscmp(cls, L"PET_IPC") || !wcscmp(cls, L"PET_VIEW") || !wcscmp(cls, L"PET_USER") ||
         !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")) return TRUE;
     RECT r{};
     if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))))
@@ -1308,7 +1359,20 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
     if (heldId >= 0) {
         const float D = 3.14159265f / 180.0f;
         Mat4 armRM = makePartMat(-g_model.armPivotX, 2.0f, 0.0f, pose.armR);
-        if (heldId >= Renderer::ITEM_BASE) {
+        if (heldId >= Renderer::NEW_ITEM_BASE && heldId < Renderer::NEW_ITEM_BASE + Renderer::N_NEW_ITEM_DEF) {
+            
+            
+            Mat4 hm = armRM;
+            hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
+            hm = MatMul(hm, MatRotationX(-90.0f * D));
+            hm = MatMul(hm, MatRotationY(180.0f * D));
+            hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
+            hm = MatMul(hm, MatTranslation(0.0f, 3.0f / 16.0f, 0.0f));
+            hm = MatMul(hm, MatScale(0.55f, 0.55f, 0.55f));
+            hm = MatMul(hm, MatTranslation(-0.5f, -0.5f, -0.5f));
+            g_r.PushItemHeld(heldId, hm, zScale, 1.0f, -1.0f, lr, lg, lb);
+        } else if (heldId >= Renderer::ITEM_BASE) {
             struct HeldDisp { float rx, ry, rz, tx, ty, tz, sx, sy, sz; };
             int k = heldId - Renderer::ITEM_BASE;
             if (k == 43) {
@@ -1327,6 +1391,7 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
                 float dtx = charging ? 8.0f : 11.0f, dty = charging ? -17.0f : 17.0f, dtz = charging ? 9.0f : -2.0f;
                 Mat4 hm = armRM;
                 hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));                              
+                hm = EatApplyBob(hm, heldId);
                 hm = MatMul(hm, MatRotationX(-90.0f * D));                                    
                 hm = MatMul(hm, MatRotationY(180.0f * D));                                    
                 hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));  
@@ -1350,6 +1415,7 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
                 else              d = { 0, -90.0f, 55.0f, 0, 4.0f, 0.5f, 0.85f, 0.85f, 0.85f };           
                 Mat4 hm = armRM;
                 hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));                                 
+                hm = EatApplyBob(hm, heldId);
                 hm = MatMul(hm, MatRotationX(-90.0f * D));                
                 hm = MatMul(hm, MatRotationY(180.0f * D));                
                 hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));    
@@ -1369,6 +1435,7 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
             
             Mat4 hm = armRM;
             hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
             hm = MatMul(hm, MatRotationX(-90.0f * D));
             hm = MatMul(hm, MatRotationY(180.0f * D));
             hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
@@ -1376,12 +1443,27 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
             hm = MatMul(hm, MatScale(0.55f, 0.55f, 0.55f));
             hm = MatMul(hm, MatTranslation(-0.5f, -0.5f, -0.5f));
             g_r.PushBlockHeld(133, hm, zScale, 1.0f, lr, lg, lb);
+        } else if (heldId == 134) {
+            
+            
+            Mat4 hm = armRM;
+            hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
+            hm = MatMul(hm, MatRotationX(-90.0f * D));
+            hm = MatMul(hm, MatRotationY(180.0f * D));
+            hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
+            hm = MatMul(hm, MatTranslation(0.0f, 2.5f / 16.0f, 0.0f));
+            hm = MatMul(hm, MatRotationX(75.0f * D));
+            hm = MatMul(hm, MatRotationY(315.0f * D));
+            hm = MatMul(hm, MatScale(0.375f, 0.375f, 0.375f));
+            g_r.PushChestHeld(hm, zScale, 1.0f, lr, lg, lb);
         } else if (IsBedId(heldId)) {
             
             
             
             Mat4 hm = armRM;
             hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
             hm = MatMul(hm, MatRotationX(-90.0f * D));
             hm = MatMul(hm, MatRotationY(180.0f * D));
             hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
@@ -1398,6 +1480,7 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
             
             Mat4 hm = armRM;
             hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));                                     
+            hm = EatApplyBob(hm, heldId);
             hm = MatMul(hm, MatRotationX(-90.0f * D));                
             hm = MatMul(hm, MatRotationY(180.0f * D));                
             hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));    
@@ -1586,11 +1669,16 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
     
     if (g_invOpen && g_hotbarA > 0.003f) {
         float A = g_hotbarA;
-        if (g_cur->uiKind == 1 || g_cur->uiKind == 2) {
+        if (g_cur->uiKind == 1 || g_cur->uiKind == 2 || g_cur->uiKind == 3) {
             
             float px0 = cx - 88.0f * hs;
             float py1 = hb;
-            float py0 = py1 - 166.0f * hs;
+            float panelH = 166.0f;
+            if (g_cur->uiKind == 3) {
+                const int rows = std::clamp(chest::SlotCountAt(g_cur->uiChestBand, g_cur->uiChestCol, g_cur->uiChestRow) / 9, 1, 6);
+                panelH = 114.0f + (float)rows * 18.0f;
+            }
+            float py0 = py1 - panelH * hs;
             containerview::DrawContainerPanel(g_r, *g_cur, px0, py0, py1, hs, A);
         } else if (g_cur->gameMode == GameMode::Survival) {
             
@@ -1611,8 +1699,8 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
             g_r.PushUiTex(px0, py0, px0 + 176.0f * hs, py1, 0.048f, Renderer::GT_SURV_INV,
                           0.0f, 0.0f, 176.0f / 256.0f, 166.0f / 256.0f, A);
             
-            InvMenuSlotPos pos[46];
-            int npos = InvMenuSlotPositions(*g_cur, pos, 46);
+            InvMenuSlotPos pos[96];
+            int npos = InvMenuSlotPositions(*g_cur, pos, 96);
             for (int k = 0; k < npos; ++k) {
                 ItemStack* st = InvMenuStack(*g_cur, pos[k].menuSlot);
                 if (!st || st->isEmpty()) continue;
@@ -1641,7 +1729,7 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
         
         
         
-        static const int g_tabIcon[5] = { 13, 0, 1021, 1033, 1046 };
+        static const int g_tabIcon[6] = { 13, 0, 1021, 1033, 1046, 2022 };
         
         for (int t = 0; t < 2; ++t) {
             if (g_invTab == t) continue;
@@ -1658,9 +1746,9 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
         
         
         
-        for (int t = 2; t < 5; ++t) {
+        for (int t = 2; t < 6; ++t) {
             if (g_invTab == t) continue;
-            int pos = (t == 3) ? 0 : (t == 2) ? 1 : 2;
+            int pos = (t == 3) ? 0 : (t == 2) ? 1 : (t == 4) ? 2 : 3;
             float tx0 = x1 - (26.0f + pos * 27.0f) * hs;
             float ty0 = y1 - 4.0f * hs;   
             g_invBotRects[t][0] = tx0; g_invBotRects[t][1] = ty0;
@@ -1685,7 +1773,7 @@ static void PushEntity(const ModelPose& pose, float fracX, float fracY,
                 g_r.PushItemIcon(g_tabIcon[g_invTab], tx0 + 13.0f * hs, ty0 + 17.0f * hs,
                                  10.0f * hs, A, 0.0465f);
             } else {
-                int pos = (g_invTab == 3) ? 0 : (g_invTab == 2) ? 1 : 2;
+                int pos = (g_invTab == 3) ? 0 : (g_invTab == 2) ? 1 : (g_invTab == 4) ? 2 : 3;
                 float tx0 = x1 - (26.0f + pos * 27.0f) * hs;
                 float ty0 = y1 - 4.0f * hs;
                 g_invBotRects[g_invTab][0] = tx0; g_invBotRects[g_invTab][1] = ty0;
@@ -1750,6 +1838,7 @@ bool     g_viewTexOn = true;
 static bool g_viewFpOn = false;   
 static int  g_viewPetId = 1;      
 static bool g_saveSessionOn = false;  
+static bool g_mcChatOn = true;        
 static bool g_overlayOn = false;        
                                         
 static float    g_camYaw = 3.14159265f, g_camPitch = 0.5f, g_camDist = 30.0f;
@@ -1835,7 +1924,18 @@ static void PushEntityView(Renderer& r, const ModelPose& pose, float wx, float w
     if (heldId >= 0) {
         const float D = 3.14159265f / 180.0f;
         Mat4 armRM = makePartMat(-g_model.armPivotX, 2.0f, 0.0f, pose.armR);
-        if (heldId >= Renderer::ITEM_BASE) {
+        if (heldId >= Renderer::NEW_ITEM_BASE && heldId < Renderer::NEW_ITEM_BASE + Renderer::N_NEW_ITEM_DEF) {
+            Mat4 hm = armRM;
+            hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
+            hm = MatMul(hm, MatRotationX(-90.0f * D));
+            hm = MatMul(hm, MatRotationY(180.0f * D));
+            hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
+            hm = MatMul(hm, MatTranslation(0.0f, 3.0f / 16.0f, 0.0f));
+            hm = MatMul(hm, MatScale(0.55f, 0.55f, 0.55f));
+            hm = MatMul(hm, MatTranslation(-0.5f, -0.5f, -0.5f));
+            r.PushItemHeld(heldId, hm, 0.0f, 1.0f, -1.0f, lr, lg, lb);
+        } else if (heldId >= Renderer::ITEM_BASE) {
             struct HeldDisp { float rx, ry, rz, tx, ty, tz, sx, sy, sz; };
             int kk = heldId - Renderer::ITEM_BASE;
             if (kk == 43) {
@@ -1844,6 +1944,7 @@ static void PushEntityView(Renderer& r, const ModelPose& pose, float wx, float w
                 float dtx = charging ? 8.0f : 11.0f, dty = charging ? -17.0f : 17.0f, dtz = charging ? 9.0f : -2.0f;
                 Mat4 hm = armRM;
                 hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+                hm = EatApplyBob(hm, heldId);
                 hm = MatMul(hm, MatRotationX(-90.0f * D));
                 hm = MatMul(hm, MatRotationY(180.0f * D));
                 hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
@@ -1867,6 +1968,7 @@ static void PushEntityView(Renderer& r, const ModelPose& pose, float wx, float w
                 else               d = { 0, -90.0f, 55.0f, 0, 4.0f, 0.5f, 0.85f, 0.85f, 0.85f };
                 Mat4 hm = armRM;
                 hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+                hm = EatApplyBob(hm, heldId);
                 hm = MatMul(hm, MatRotationX(-90.0f * D));
                 hm = MatMul(hm, MatRotationY(180.0f * D));
                 hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
@@ -1884,6 +1986,7 @@ static void PushEntityView(Renderer& r, const ModelPose& pose, float wx, float w
             
             Mat4 hm = armRM;
             hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
             hm = MatMul(hm, MatRotationX(-90.0f * D));
             hm = MatMul(hm, MatRotationY(180.0f * D));
             hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
@@ -1891,10 +1994,24 @@ static void PushEntityView(Renderer& r, const ModelPose& pose, float wx, float w
             hm = MatMul(hm, MatScale(0.55f, 0.55f, 0.55f));
             hm = MatMul(hm, MatTranslation(-0.5f, -0.5f, -0.5f));
             r.PushBlockHeld(133, hm, 0.0f, 1.0f, lr, lg, lb);
+        } else if (heldId == 134) {
+            
+            Mat4 hm = armRM;
+            hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
+            hm = MatMul(hm, MatRotationX(-90.0f * D));
+            hm = MatMul(hm, MatRotationY(180.0f * D));
+            hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
+            hm = MatMul(hm, MatTranslation(0.0f, 2.5f / 16.0f, 0.0f));
+            hm = MatMul(hm, MatRotationX(75.0f * D));
+            hm = MatMul(hm, MatRotationY(315.0f * D));
+            hm = MatMul(hm, MatScale(0.375f, 0.375f, 0.375f));
+            r.PushChestHeld(hm, 0.0f, 1.0f, lr, lg, lb);
         } else if (IsBedId(heldId)) {
             
             Mat4 hm = armRM;
             hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
             hm = MatMul(hm, MatRotationX(-90.0f * D));
             hm = MatMul(hm, MatRotationY(180.0f * D));
             hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
@@ -1907,6 +2024,7 @@ static void PushEntityView(Renderer& r, const ModelPose& pose, float wx, float w
         } else {
             Mat4 hm = armRM;
             hm = MatMul(hm, MatScale(16.0f, 16.0f, 16.0f));
+            hm = EatApplyBob(hm, heldId);
             hm = MatMul(hm, MatRotationX(-90.0f * D));
             hm = MatMul(hm, MatRotationY(180.0f * D));
             hm = MatMul(hm, MatTranslation(1.0f / 16.0f, 2.0f / 16.0f, -10.0f / 16.0f));
@@ -2665,6 +2783,13 @@ static void RenderPetView() {
                         lit != g_lightFg.end() ? lit->second.vc : nullptr);
             continue;
         }
+        if (kv.second == chest::kChestBlock) {   
+            auto lit = g_lightFg.find(kv.first);
+            g_vr.PushWChest(x0, (float)row, 0.0f, x0 + 1.0f, (float)(row + 1), 1.0f,
+                            chest::RenderOpen(0, col, row), 1.0f, 1.0f, 1.0f,
+                            lit != g_lightFg.end() ? lit->second.vc : nullptr);
+            continue;
+        }
         
         bool flit = (kv.second == 124 && furnace::IsLitAt(0, col, row));
         const int tatt = (kv.second == 133) ? falling::TorchAttachAt(col, row, 0) : 0;
@@ -2681,6 +2806,13 @@ static void RenderPetView() {
             auto lit = g_lightBg.find(kv.first);
             DrawBedCell(g_vr, x0, col, row, 1.0f, 2.0f, kv.second,
                         lit != g_lightBg.end() ? lit->second.vc : nullptr);
+            continue;
+        }
+        if (kv.second == chest::kChestBlock) {   
+            auto lit = g_lightBg.find(kv.first);
+            g_vr.PushWChest(x0, (float)row, 1.0f, x0 + 1.0f, (float)(row + 1), 2.0f,
+                            chest::RenderOpen(1, col, row), 1.0f, 1.0f, 1.0f,
+                            lit != g_lightBg.end() ? lit->second.vc : nullptr);
             continue;
         }
         bool flit = (kv.second == 124 && furnace::IsLitAt(1, col, row));
@@ -2910,6 +3042,27 @@ bool g_mcReady = false;
 bool g_loadingMc = false;    
 bool g_manual = false;       
 int g_ctrlSlot = -1;         
+
+
+static bool g_userMode = false;
+static bool g_userReady = false;
+static HWND g_userHwnd = nullptr;
+static Renderer g_ur;                 
+static const int kUserW = 720, kUserH = 420;
+static int g_userSelBlock = chest::kChestBlock;   
+static ItemStack g_userCarried;                   
+static bool g_userCarriedCreative = false;        
+static int g_uContKind = 0;                       
+static int g_uContBand = -1, g_uContCol = 0, g_uContRow = 0;
+static std::vector<int> g_userPalette;            
+static bool g_userPrevL = false, g_userPrevR = false, g_userPrevEsc = false;
+static bool UserUiEnsure();
+static void UserSetMode(bool on);
+static void UserPollInput();
+static void RenderUserUI();
+static void UserCloseContainer();
+static void UserOpenChest(int band, int col, int row);
+static void UserOpenFurnace(int band, int col, int row);
 static bool g_pet0AiManual = false;   
 static Pet* UserCtrlPet() {
     return (g_ctrlSlot >= 0 && g_ctrlSlot < PET_MAX && g_pets[g_ctrlSlot].alive) ? &g_pets[g_ctrlSlot] : nullptr;
@@ -2960,6 +3113,7 @@ static void SaveSettings() {
     WritePrivateProfileStringW(L"pet", L"viewFp", g_viewFpOn ? L"1" : L"0", p.c_str());     
     WritePrivateProfileStringW(L"pet", L"saveSession", g_saveSessionOn ? L"1" : L"0", p.c_str());   
     WritePrivateProfileStringW(L"pet", L"overlay", g_overlayOn ? L"1" : L"0", p.c_str());   
+    WritePrivateProfileStringW(L"pet", L"mcChat", g_mcChatOn ? L"1" : L"0", p.c_str());     
     swprintf_s(buf, L"%d", g_fpsMode);
     WritePrivateProfileStringW(L"pet", L"fpsMode", buf, p.c_str());   
 }
@@ -3005,6 +3159,7 @@ static void LoadSettings() {
     g_viewFpOn = GetPrivateProfileIntW(L"pet", L"viewFp", 0, p.c_str()) != 0;     
     g_saveSessionOn = GetPrivateProfileIntW(L"pet", L"saveSession", 0, p.c_str()) != 0;  
     g_overlayOn = GetPrivateProfileIntW(L"pet", L"overlay", 0, p.c_str()) != 0;   
+    g_mcChatOn = GetPrivateProfileIntW(L"pet", L"mcChat", 1, p.c_str()) != 0;     
     g_fpsMode = std::clamp((int)GetPrivateProfileIntW(L"pet", L"fpsMode", 2, p.c_str()), 0, 3);   
 }
 
@@ -3041,8 +3196,20 @@ static void ApplyTagSize() {
 
 
 
+static void UserWorldClick(int sx, int sy, bool rightBtn, bool shift);
 static LRESULT CALLBACK WorldWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_NCHITTEST) {
+        if (h == g_worldHwnd && g_userMode) return HTCLIENT;   
+        return HTTRANSPARENT;
+    }
+    if (h == g_worldHwnd && g_userMode) {
+        if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            UserWorldClick(pt.x, pt.y, msg == WM_RBUTTONDOWN, (wp & MK_SHIFT) != 0);
+            return 0;
+        }
+    }
     return DefWindowProcW(h, msg, wp, lp);
 }
 
@@ -3054,6 +3221,7 @@ static void TogglePet() {
     if (g_worldHwnd && g_worldReady) ShowWindow(g_worldHwnd, g_running ? SW_SHOWNOACTIVATE : SW_HIDE);
     if (g_foreHwnd && g_foreReady) ShowWindow(g_foreHwnd, g_running ? SW_SHOWNOACTIVATE : SW_HIDE);
     if (g_viewHwnd && g_viewReady) ShowWindow(g_viewHwnd, g_running ? SW_SHOWNOACTIVATE : SW_HIDE);
+    if (g_userHwnd && g_userMode) ShowWindow(g_userHwnd, g_running ? SW_SHOWNOACTIVATE : SW_HIDE);
     if (g_running) {
         g_lastWx = INT_MIN;   
         float gy, g0, g1;
@@ -3167,6 +3335,10 @@ static void ProcessConDebugReqs() {
                  pt->id, r.id, ok ? "ok" : "fail", taken);
         } else if (r.kind == 10) {
             Glog("[con] %s", furnace::DebugInfo().c_str());
+        } else if (r.kind == 11) {
+            
+            survival::SetSleepiness(*pt, r.val);
+            Glog("[con] pet%d sleepiness=%.1f\n", pt->id, (double)pt->surv.sleepiness);
         }
     }
     g_cur = prev;
@@ -3284,6 +3456,7 @@ static float  g_dbgLow1 = 0;
 static DWORD64 g_dbgRunStart = 0;               
 static HWND   g_dbgHwnd = nullptr;              
 static HWND   g_pstatHwnd = nullptr;            
+static HWND   g_campHwnd = nullptr;             
 static float  g_socialTickMs = 0.0f;            
 
 static std::wstring CollectDebugInfo() {
@@ -3462,15 +3635,13 @@ static std::wstring CollectPetStatus() {
     constexpr float PI = 3.14159265f;
     for (int i = 0; i < PET_MAX; ++i) {
         Pet& sp = g_pets[i];
+        if (!sp.alive) continue;   
         std::wstring line = L"P";
-        addF(line, L"id", fmt(L"%d", i + 1));
-        addF(line, L"alive", sp.alive ? L"1" : L"0");
-        if (!sp.alive) {
-            addF(line, L"name", L"");
-            out += line;
-            out += L"\n";
-            continue;
-        }
+        
+        
+        
+        addF(line, L"id", fmt(L"%d", sp.id));
+        addF(line, L"alive", L"1");
         addF(line, L"name", sp.name);
         addF(line, L"main", i == 0 ? L"1" : L"0");
         addF(line, L"cur", g_ctrlSlot == i ? L"1" : L"0");
@@ -3541,6 +3712,7 @@ static std::wstring CollectPetStatus() {
             addF(line, L"hp", fmt(L"%.1f", (double)sp.surv.health));
             addF(line, L"food", fmt(L"%d", sp.surv.food));
             addF(line, L"sat", fmt(L"%.1f", (double)sp.surv.saturation));
+            addF(line, L"sleep", fmt(L"%.0f", (double)sp.surv.sleepiness));
             const ItemStack& cd = sp.inv.carried;
             addF(line, L"carried", cd.isEmpty() ? L"" : itemLabel(cd.item));
             addF(line, L"carriedCnt", fmt(L"%d", cd.isEmpty() ? 0 : cd.count));
@@ -3598,6 +3770,14 @@ static void CreateDebugWindow(HINSTANCE hInst) {
     RegisterClassExW(&wc2);
     g_pstatHwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"PET_PSTAT",
                                   L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hInst, nullptr);
+    
+    WNDCLASSEXW wc3{ sizeof(wc3) };
+    wc3.lpfnWndProc = DefWindowProcW;
+    wc3.hInstance = hInst;
+    wc3.lpszClassName = L"PET_CAMP";
+    RegisterClassExW(&wc3);
+    g_campHwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"PET_CAMP",
+                                 L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hInst, nullptr);
 }
 
 
@@ -3634,14 +3814,14 @@ static void UpdateIpcStatus() {
     wchar_t buf[256];
     
     
-    swprintf_s(buf, L"WC1|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%u|%u|%u|%d|%d|%ld|%ld|%d|%d|%d|%ld|%d|%ls",
+    swprintf_s(buf, L"WC1|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%u|%u|%u|%d|%d|%ld|%ld|%d|%d|%d|%ld|%d|%d|%ls",
                (int)g_mcReady, (int)g_running, (int)g_manual, (int)g_loadingMc,
                (int)g_showCape, (int)g_capeOF, (int)g_showHitbox, (int)g_grabEnabled,
                (int)g_pinTop, (int)g_rbtnGlobal, (int)(g_tagScale * 10.0f + 0.5f),
                (unsigned)g_world.size(), (unsigned)g_worldBg.size(), (unsigned)g_mobs.size(),
                (int)g_viewVisible, (int)g_viewTexOn, (long)g_p.x, (long)g_ipcHeading,
                (int)AutoBrainMode(), (int)g_overlayOn, (int)g_viewFpOn, (long)g_viewPetId,
-               (int)g_saveSessionOn, name);
+               (int)g_saveSessionOn, (int)g_mcChatOn, name);
     static wchar_t last[256] = L"";
     if (wcscmp(buf, last)) {
         
@@ -3672,8 +3852,9 @@ static LRESULT CALLBACK IpcWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                            cmd == IPC_STOP || cmd == IPC_QUIT || cmd == IPC_FPS || cmd == IPC_VIEW ||
                            cmd == IPC_VIEWTEX || cmd == IPC_OVERLAY || cmd == IPC_VIEWFP ||
                            cmd == IPC_VIEWPET || cmd == IPC_SESSION || cmd == IPC_SAVE ||
-                           cmd == IPC_LOAD || cmd == IPC_ICONQ ||
-                           cmd == IPC_UIAQ || cmd == IPC_UIAR || cmd == IPC_SIBQ || cmd == IPC_HOTBARQ;
+                           cmd == IPC_LOAD || cmd == IPC_ICONQ || cmd == IPC_MCCHAT || cmd == IPC_MCCHATTEXT ||
+                           cmd == IPC_UIAQ || cmd == IPC_UIAR || cmd == IPC_SIBQ || cmd == IPC_HOTBARQ ||
+                           cmd == IPC_USERMODE;
     Pet* tgt = PetById(petId);
     if (!globalCmd && !tgt) {   
         Glog("[ipc] cmd=%lu pet=%d not alive\n", (unsigned long)cmd, petId);
@@ -3698,6 +3879,12 @@ static LRESULT CALLBACK IpcWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case IPC_NAME: { wchar_t buf[64]{}; IpcReadStr(cds, buf, 64); ApplyNameIpc(buf); return TRUE; }
     case IPC_MCPATH: { wchar_t buf[MAX_PATH]{}; IpcReadStr(cds, buf, MAX_PATH); if (buf[0]) StartMcLoad(buf); return TRUE; }
+    case IPC_MCCHATTEXT: {   
+        wchar_t buf[1024]{};
+        IpcReadStr(cds, buf, 1024);
+        if (buf[0]) mcchat::PushRawText(buf);
+        return TRUE;
+    }
     case IPC_SAY: {   
         wchar_t buf[256]{};
         IpcReadStr(cds, buf, 256);
@@ -3935,6 +4122,7 @@ static LRESULT CALLBACK IpcWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     out = "模式=生存  生命=" + std::to_string((int)std::lround(pp->surv.health)) + "/20" +
                           "  饱食=" + std::to_string(pp->surv.food) + "/20" +
                           "  饱和度=" + std::to_string((int)std::lround(pp->surv.saturation)) +
+                          "  睡眠度=" + std::to_string((int)std::lround(pp->surv.sleepiness)) + "/100" +
                           "  状态=" + std::string(pp->surv.eating ? "进食中" : (pp->surv.dead ? "死亡" : "正常")) + "\n";
                     std::vector<std::pair<int, int>> bag;
                     for (int k = 0; k < 36; ++k) {
@@ -4006,8 +4194,11 @@ static LRESULT CALLBACK IpcWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case IPC_CAPEOF: if (b != g_capeOF) { g_capeOF = b; EnsureCapeModel(); SavePetConfig(); } break;
     case IPC_TAGSCALE: g_tagScale = std::clamp((float)v / 10.0f, 0.5f, 4.0f); ApplyTagSize(); SavePetConfig(); break;
     case IPC_MANUAL: {   
-        int slot = petId - 1;
-        if (b) EnableUserManual(slot);
+        
+        
+        if (!tgt) break;
+        int slot = (int)(tgt - g_pets);
+        if (b) { UserSetMode(false); EnableUserManual(slot); }   
         else DisableUserManualIf(slot);
         break;
     }
@@ -4036,6 +4227,16 @@ static LRESULT CALLBACK IpcWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             overlay::Toggle(b);     
             SaveSettings();
         }
+        break;
+    case IPC_MCCHAT:
+        if (b != g_mcChatOn) {      
+            g_mcChatOn = b;
+            mcchat::Toggle(b);
+            SaveSettings();
+        }
+        break;
+    case IPC_USERMODE:              
+        UserSetMode(b != 0);
         break;
     case IPC_VIEWFP:
         if (b != g_viewFpOn) {      
@@ -4104,6 +4305,7 @@ static void ConHelp() {
         "  sat <0-20> [pet]  S3 debug: set saturation\n"
         "  hurt <n> [pet]    S3 debug: deal n damage (26.1 hurtServer; creative immune)\n"
         "  exh <n> [pet]     S3 debug: add exhaustion n (survival; creative immune)\n"
+        "  sleepy <0-100> [pet]  Phase 0 debug: set sleepiness (survival AI sleeps at >=70; 0=awake)\n"
         "  craft <item> [n] [pet]  S4 AI silent craft: real materials from inventory; 3x3 needs crafting_table in 4.5 reach\n"
         "  furnace put <0|1> <item> [n] [pet]  S4 AI silent: put n items from pet inv into nearest furnace input(0)/fuel(1)\n"
         "  furnace take <0|1|2> [pet]          S4 AI silent: take furnace slot (2=result) into nearest pet inv\n"
@@ -4154,10 +4356,10 @@ static void ConsoleThread() {
                     g_world.size(), g_worldBg.size(), p0.hotbarSel,
                     p0.hotbarInv[0], p0.hotbarInv[1], p0.hotbarInv[2], p0.hotbarInv[3], p0.hotbarInv[4],
                     p0.hotbarInv[5], p0.hotbarInv[6], p0.hotbarInv[7], p0.hotbarInv[8]);
-            fprintf(g_conOut, "  surv hp=%.2f/20 food=%d/20 sat=%.2f exh=%.2f meterClock=%d fall=%.2f dead=%d deathTicks=%d\n",
+            fprintf(g_conOut, "  surv hp=%.2f/20 food=%d/20 sat=%.2f exh=%.2f sleepy=%.1f/100 meterClock=%d fall=%.2f dead=%d deathTicks=%d\n",
                     (double)p0.surv.health, p0.surv.food, (double)p0.surv.saturation,
-                    (double)p0.surv.exhaustion, p0.surv.meterClock, (double)p0.p.fallDistance,
-                    (int)p0.surv.dead, p0.surv.deathTicks);
+                    (double)p0.surv.exhaustion, (double)p0.surv.sleepiness, p0.surv.meterClock,
+                    (double)p0.p.fallDistance, (int)p0.surv.dead, p0.surv.deathTicks);
         } else if (!_stricmp(cmd, "social")) {   
             int want = a1[0] ? atoi(a1) : 1;
             bool found = false;
@@ -4208,10 +4410,11 @@ static void ConsoleThread() {
                 fprintf(g_conOut, "give request: id=%d x%d (next frame)\n", id, cnt);
             }
         } else if (!_stricmp(cmd, "hp") || !_stricmp(cmd, "food") || !_stricmp(cmd, "sat") ||
-                   !_stricmp(cmd, "hurt") || !_stricmp(cmd, "exh")) {
+                   !_stricmp(cmd, "hurt") || !_stricmp(cmd, "exh") || !_stricmp(cmd, "sleepy")) {
             
             int kind = !_stricmp(cmd, "hp") ? 2 : !_stricmp(cmd, "food") ? 3 :
-                       !_stricmp(cmd, "sat") ? 4 : !_stricmp(cmd, "hurt") ? 5 : 6;
+                       !_stricmp(cmd, "sat") ? 4 : !_stricmp(cmd, "hurt") ? 5 :
+                       !_stricmp(cmd, "exh") ? 6 : 11;
             if (!a1[0]) {
                 fprintf(g_conOut, "usage: %s <value> [petId]\n", cmd);
             } else {
@@ -4482,6 +4685,7 @@ static LRESULT CALLBACK PetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     const bool isMain = (g_cur && g_cur->id == 1);   
     switch (msg) {
     case WM_NCHITTEST: {
+        if (g_userMode) return HTTRANSPARENT;   
         RECT r;
         GetWindowRect(hwnd, &r);
         float mx = (float)(GET_X_LPARAM(lp) - r.left);
@@ -4515,8 +4719,8 @@ static LRESULT CALLBACK PetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 } else {
                     float gx = (mx - g_cur->invPanelX) / hs;   
                     float gy = (my - g_cur->invPanelY) / hs;
-                    InvMenuSlotPos pos[46];
-                    int npos = InvMenuSlotPositions(*g_cur, pos, 46);
+                    InvMenuSlotPos pos[96];
+                    int npos = InvMenuSlotPositions(*g_cur, pos, 96);
                     int hitSlot = -1;
                     for (int k = 0; k < npos; ++k) {
                         if (gx >= (float)pos[k].x - 1.0f && gx < (float)pos[k].x + 17.0f &&
@@ -4547,7 +4751,7 @@ static LRESULT CALLBACK PetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         return 0;
                     }
                 }
-                for (int t = 2; t < 5; ++t) {
+                for (int t = 2; t < 6; ++t) {
                     const float* rb = g_invBotRects[t];
                     if (mx > rb[0] && mx < rb[2] && my > rb[1] && my < rb[3]) {
                         g_invTab = t;
@@ -4644,8 +4848,8 @@ static LRESULT CALLBACK PetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             float gx = (mx - g_cur->invPanelX) / hs, gy = (my - g_cur->invPanelY) / hs;
-            InvMenuSlotPos pos[46];
-            int npos = InvMenuSlotPositions(*g_cur, pos, 46);
+            InvMenuSlotPos pos[96];
+            int npos = InvMenuSlotPositions(*g_cur, pos, 96);
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             for (int k = 0; k < npos; ++k) {
                 if (gx >= (float)pos[k].x - 1.0f && gx < (float)pos[k].x + 17.0f &&
@@ -4880,11 +5084,13 @@ static bool SummonPet(int wantId) {
     pt.hotbarSel = 0;
     pt.inv.clearAll();                  
     pt.invOpen = false;
+    pt.aiUiOpen = false;
     pt.uiKind = 0;
     pt.uiFurnaceBand = 0; pt.uiFurnaceCol = 0; pt.uiFurnaceRow = 0;
+    pt.uiChestBand = 0; pt.uiChestCol = 0; pt.uiChestRow = 0;
     pt.hotbarA = 0.0f;
     pt.invTab = 0;
-    for (int k = 0; k < 5; ++k) pt.invScroll[k] = 0;
+    for (int k = 0; k < 6; ++k) pt.invScroll[k] = 0;
     float gy, g0, g1;
     QueryGroundApplied(gy, g0, g1);
     pt.p.SetGround(gy, g0, g1);
@@ -4946,8 +5152,12 @@ static bool DespawnPet(int id) {
     g_cur = pt;
     pt->brain.clear();
     pt->userManual = false;
+    if (pt->invOpen && pt->uiKind == 3) chest::CloseAt(pt->uiChestBand, pt->uiChestCol, pt->uiChestRow);
     pt->invOpen = false;
+    pt->aiUiOpen = false;
     pt->uiKind = 0;
+    pt->uiFurnaceBand = pt->uiFurnaceCol = pt->uiFurnaceRow = 0;
+    pt->uiChestBand = pt->uiChestCol = pt->uiChestRow = 0;
     pt->inv.clearAll();   
 
     AutoBrainStopPet(id);              
@@ -5075,10 +5285,10 @@ static bool SaveSessionSnapshot() {
         out += buf;
         
         
-        snprintf(buf, sizeof(buf), "sv|%d|%.3f|%d|%.3f|%.3f|%.3f|%d|%d\n", sp.id,
+        snprintf(buf, sizeof(buf), "sv|%d|%.3f|%d|%.3f|%.3f|%.3f|%d|%d|%.3f\n", sp.id,
                  (double)sp.surv.health, sp.surv.food, (double)sp.surv.saturation,
                  (double)sp.surv.exhaustion, (double)sp.p.fallDistance,
-                 sp.surv.dead ? 1 : 0, sp.surv.deathTicks);
+                 sp.surv.dead ? 1 : 0, sp.surv.deathTicks, (double)sp.surv.sleepiness);
         out += buf;
         snprintf(buf, sizeof(buf), "soc|%d|%.3f|%.3f|%.3f|%.3f\n", sp.id,
                  (double)sp.socialNeed, (double)sp.socialNeedCooldown,
@@ -5128,6 +5338,12 @@ static bool SaveSessionSnapshot() {
         int band, col, row;
         furnace::DecodeKey(kv.first, band, col, row);
         out += sessioncodec::EncodeFurnaceRow(band, col, row, kv.second);
+    }
+    
+    {
+        std::vector<std::string> chLines;
+        chest::SaveRows(chLines);
+        for (const auto& l : chLines) { out += l; out += "\n"; }
     }
     
     std::vector<std::string> drops;
@@ -5185,8 +5401,9 @@ static bool LoadSessionSnapshot() {
         Glog("[session] load failed: bad header\n");
         return false;
     }
+    if (g_userMode && g_uContKind != 0) UserCloseContainer();   
     bool savedAlive[PET_MAX + 1] = {};
-    std::vector<std::string> fgLines, bgLines, mobLines, arrowLines, dropLines, petLines, invLines, c3Lines, fnLines, fbLines, socLines, slogLines, gmLines, svLines;
+    std::vector<std::string> fgLines, bgLines, mobLines, arrowLines, dropLines, petLines, invLines, c3Lines, fnLines, fbLines, socLines, slogLines, gmLines, svLines, chLines;
     float metaOx = g_worldOx, metaGround = g_worldGround;
     bool haveMeta = false;
     size_t pos = 0;
@@ -5211,6 +5428,7 @@ static bool LoadSessionSnapshot() {
         } else if (line.compare(0, 4, "inv|") == 0) invLines.push_back(line);
         else if (line.compare(0, 3, "c3|") == 0) c3Lines.push_back(line);
         else if (line.compare(0, 3, "fn|") == 0) fnLines.push_back(line);
+        else if (line.compare(0, 3, "ch|") == 0) chLines.push_back(line);
         else if (line.compare(0, 3, "fb|") == 0 || line.compare(0, 3, "ta|") == 0) fbLines.push_back(line);
         else if (line.compare(0, 4, "soc|") == 0) socLines.push_back(line);
         else if (line.compare(0, 5, "slog|") == 0) slogLines.push_back(line);
@@ -5240,6 +5458,7 @@ static bool LoadSessionSnapshot() {
     g_worldInit = true;
     
     furnace::ResetAll();
+    chest::ResetAll();
     for (const auto& l : fnLines) {
         furnace::State fs;
         int band = 0, col = 0, row = 0;
@@ -5247,6 +5466,9 @@ static bool LoadSessionSnapshot() {
         furnace::GetOrCreate(band, col, row) = fs;
     }
     furnace::EnsureAll();
+    
+    for (const auto& l : chLines) chest::LoadRow(l);
+    chest::EnsureAll();
     
     falling::ResetAll();
     falling::LoadLines(fbLines);
@@ -5331,8 +5553,9 @@ static bool LoadSessionSnapshot() {
             sp->brain.clear();
             sp->userManual = false; sp->aiManual = false;
             sp->grabbing = false; sp->pendDown = false;
-            sp->invOpen = false; sp->uiKind = 0; sp->hotbarA = 0.0f;
+            sp->invOpen = false; sp->aiUiOpen = false; sp->uiKind = 0; sp->hotbarA = 0.0f;
             sp->uiFurnaceBand = 0; sp->uiFurnaceCol = 0; sp->uiFurnaceRow = 0;
+            sp->uiChestBand = 0; sp->uiChestCol = 0; sp->uiChestRow = 0;
             sp->gameMode = GameMode::Creative;   
             sp->surv = survival::State{};        
             sp->p.ResetFallState();
@@ -5416,6 +5639,8 @@ static bool LoadSessionSnapshot() {
             sp->p.fallDistance = std::clamp(SnapF(t[6]), 0.0f, 1024.0f);
             s.dead = SnapI(t[7]) != 0;
             s.deathTicks = std::clamp(SnapI(t[8]), 0, survival::kDeathTicks);
+            s.sleepiness = (t.size() >= 10) ? std::clamp(SnapF(t[9]), 0.0f, survival::kMaxSleepiness) : 0.0f;
+            s.sleepTicks = 0;
             if (s.dead) s.health = 0.0f;
             else if (s.health <= 0.0f) s.health = survival::kMaxHealth;
             
@@ -6145,6 +6370,7 @@ static void SocialTick(float dt) {
                     if (e.actor == li.id) continue;                 
                     if (e.kind == PET_EV_GIFT) {
                         if (e.target != li.id) continue;            
+                        if (e.actor > 0) PetRelAdd(e.actor, li.id, 5, "gift");   
                         bool idle = !li.brain.busy();
                         if (li.emoteT <= 0.0f) PetSocialEmote(li, L"♥", 2.2f);
                         PetSocialHop(li);
@@ -6415,6 +6641,7 @@ static void SocialTick(float dt) {
 
 
 
+static bool g_userActing = false;   
 static bool CanPlaceGate(int col, int row, int deep, bool skipGate, int placeId = -1);
 static bool CanPlaceAt(int col, int row, int deep) { return CanPlaceGate(col, row, deep, false); }
 
@@ -6487,24 +6714,28 @@ static bool PlaceBlockGate(int col, int row, int deep, int id, bool skipGate, in
     (deep ? g_worldBg : g_world).emplace(CellKey(col, row), id);
     if (id == 133) falling::SetTorchAttach(col, row, deep, attach);   
     if (id == 124) furnace::GetOrCreate(deep, col, row);   
+    if (id == chest::kChestBlock) chest::GetOrCreate(deep, col, row);   
     MarkLightDirty();
     Sound::PlayBlockSound(id, false);
     
     falling::NotifyCellChanged(col, row, deep);
-    ConsumeHeldOneInSurvival();   
-    Glog("[place] %s cell=(%d,%d) sel=%d\n", deep ? "bg" : "fg", col, row, g_hotbarSel);
-    
-    if (g_cur) {
-        g_cur->placeSeq++;
-        g_cur->lastPlaceCol = col; g_cur->lastPlaceRow = row;
-        g_cur->lastPlaceDeep = deep; g_cur->lastPlaceId = id;
+    Glog("[%s] place %s cell=(%d,%d) id=%d\n", g_userActing ? "user" : "place",
+         deep ? "bg" : "fg", col, row, id);
+    if (!g_userActing) {
+        ConsumeHeldOneInSurvival();   
+        
+        if (g_cur) {
+            g_cur->placeSeq++;
+            g_cur->lastPlaceCol = col; g_cur->lastPlaceRow = row;
+            g_cur->lastPlaceDeep = deep; g_cur->lastPlaceId = id;
+        }
+        {
+            float bsE = BLOCK_PX * g_scale;
+            PetEventPush(PET_EV_PLACE, (g_cur && g_cur->alive) ? g_cur->id : 0, 0,
+                         g_worldOx + (col + 0.5f) * bsE, g_worldGround - (row + 0.5f) * bsE, id);
+        }
+        g_p.Swing();   
     }
-    {
-        float bsE = BLOCK_PX * g_scale;
-        PetEventPush(PET_EV_PLACE, (g_cur && g_cur->alive) ? g_cur->id : 0, 0,
-                     g_worldOx + (col + 0.5f) * bsE, g_worldGround - (row + 0.5f) * bsE, id);
-    }
-    g_p.Swing();   
     return true;
 }
 static bool BreakBlockAt(int col, int row, bool isBg);
@@ -6519,15 +6750,18 @@ static bool BreakBlockAt(int col, int row, bool isBg) {
     w.erase(it);
     
     
-    if (kind == 124) furnace::OnBlockBroken(isBg ? 1 : 0, col, row, !g_noBlockDrops);
+    
+    if (kind == 124) furnace::OnBlockBroken(isBg ? 1 : 0, col, row, !g_noBlockDrops || g_userActing);
+    if (kind == chest::kChestBlock) chest::OnBlockBroken(isBg ? 1 : 0, col, row, !g_noBlockDrops || g_userActing);
     MarkLightDirty();
     float bs2 = BLOCK_PX * g_scale;
     SpawnBreakBurst(g_worldOx + col * bs2, g_worldGround - row * bs2, bs2, kind, isBg ? 0 : 1);
-    g_p.Swing();   
+    if (!g_userActing) g_p.Swing();   
     Sound::PlayBlockSound(kind, true);
-    Glog("[dig] %s cell=(%d,%d) id=%d\n", isBg ? "bg" : "fg", col, row, kind);
+    Glog("[%s] break %s cell=(%d,%d) id=%d\n", g_userActing ? "user" : "dig",
+         isBg ? "bg" : "fg", col, row, kind);
     
-    if (!g_noBlockDrops)
+    if (!g_noBlockDrops && !g_userActing)
         PetEventPush(PET_EV_BREAK, (g_cur && g_cur->alive) ? g_cur->id : 0, 0,
                      g_worldOx + (col + 0.5f) * bs2, g_worldGround - (row + 0.5f) * bs2, kind);
     
@@ -6603,6 +6837,598 @@ static void DestroyAllWorldBlocksFull() {
     falling::ResetAll();     
     g_worldInit = false;
     MarkLightDirty();
+}
+
+
+
+
+
+static const int kUserPaletteIds[] = {
+    chest::kChestBlock,                 
+    124, 123, 133,                      
+    129, 130, 4,                        
+    3, 1, 2,                            
+    52, 53,                             
+    89, 75,                             
+    2022, 2023, 2024, 2025, 2026, 2027, 2028, 2029,   
+    2021, 2036, 2037,                   
+    2000, 2001, 2002, 2003, 2011,       
+    1001, 1005, 1013                    
+};
+
+struct UserLayout {
+    float W, H, ox, oy;
+    float chestPanelX, chestPanelY, chestPanelW, chestPanelH;
+    float chestX, chestY, chestCell;
+    float furX, furY;                  
+    float palPanelX, palPanelY, palPanelW, palPanelH;
+    float palX, palY, palCell;
+};
+
+static const int kUserFurnSlotX[3] = { 56, 56, 116 };
+static const int kUserFurnSlotY[3] = { 17, 53, 35 };
+static UserLayout UserUiLayout() {
+    UserLayout L{};
+    L.W = (float)(g_userReady ? g_ur.CanvasW() : (UINT)kUserW);
+    L.H = (float)(g_userReady ? g_ur.CanvasH() : (UINT)kUserH);
+    if (L.W < 100.0f) L.W = (float)kUserW;
+    if (L.H < 100.0f) L.H = (float)kUserH;
+    L.ox = std::floor((L.W - 720.0f) * 0.5f);
+    L.oy = std::floor((L.H - 420.0f) * 0.5f);
+    L.chestPanelX = L.ox + 22.0f;  L.chestPanelY = L.oy + 58.0f;
+    L.chestPanelW = 366.0f;        L.chestPanelH = 286.0f;
+    L.chestCell = 36.0f;
+    L.chestX = L.chestPanelX + (L.chestPanelW - 9.0f * L.chestCell) * 0.5f;
+    L.chestY = L.chestPanelY + 44.0f;
+    L.furX = L.chestPanelX + (L.chestPanelW - 176.0f) * 0.5f;
+    L.furY = L.chestPanelY + 44.0f;
+    L.palPanelX = L.ox + 402.0f;   L.palPanelY = L.oy + 58.0f;
+    L.palPanelW = 296.0f;          L.palPanelH = 286.0f;
+    L.palCell = 40.0f;
+    L.palX = L.palPanelX + (L.palPanelW - 7.0f * L.palCell) * 0.5f;
+    L.palY = L.palPanelY + 44.0f;
+    return L;
+}
+static void EnsureUserPalette() {
+    if (!g_userPalette.empty()) return;
+    g_userPalette.assign(std::begin(kUserPaletteIds), std::end(kUserPaletteIds));
+}
+static const char* UserItemName(int id) {
+    if (id < 0) return "-";
+    if (const mc::BlockProps* b = mc::BlockById(id)) return b->vanilla;
+    if (const mc::ItemProps* it = mc::ItemById(id)) return it->vanilla;
+    return "?";
+}
+
+static void UserUiClick(int px, int py, bool rightBtn);
+static LRESULT CALLBACK UserWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_LBUTTONDOWN:
+        if (g_userMode) UserUiClick(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false);
+        return 0;
+    case WM_RBUTTONDOWN:
+        if (g_userMode) UserUiClick(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), true);
+        return 0;
+    case WM_SIZE:
+        if (g_userReady && wp != SIZE_MINIMIZED) {
+            UINT cw = (UINT)LOWORD(lp), ch = (UINT)HIWORD(lp);
+            if (cw >= 320 && ch >= 240) g_ur.SetCanvasSize(cw, ch);
+        }
+        return 0;
+    case WM_CLOSE:
+        UserSetMode(false);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static bool UserUiEnsure() {
+    EnsureUserPalette();
+    if (g_userReady && g_userHwnd) return true;
+    if (!g_worldReady) return false;   
+    static bool s_reg = false;
+    if (!s_reg) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = UserWndProc;
+        wc.hInstance = g_hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"PET_USER";
+        RegisterClassExW(&wc);
+        s_reg = true;
+    }
+    RECT rc{ 0, 0, kUserW, kUserH };
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    DWORD ex = WS_EX_TOPMOST;
+    AdjustWindowRectEx(&rc, style, FALSE, ex);
+    RECT wa{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    int wx = wa.left + 30, wy = wa.top + 60;
+    g_userHwnd = CreateWindowExW(ex, L"PET_USER", L"WinCraft 玩家模式 - 放方块 / 开箱子", style,
+                                 wx, wy, rc.right - rc.left, rc.bottom - rc.top,
+                                 nullptr, nullptr, g_hInst, nullptr);
+    if (!g_userHwnd) { Glog("[user] CreateWindow failed err=%lu\n", GetLastError()); return false; }
+    if (!g_ur.Init(g_userHwnd, (UINT)kUserW, (UINT)kUserH)) {
+        Glog("[user] UI renderer init failed\n");
+        DestroyWindow(g_userHwnd);
+        g_userHwnd = nullptr;
+        return false;
+    }
+    if (!g_mcPath.empty()) g_ur.SetMcRoot(g_mcPath);   
+    g_ur.LoadFontFromMc();
+    g_ur.LoadBlockTextures();
+    g_ur.SetClearColor(0.045f, 0.050f, 0.065f, 1.0f);
+    RECT cr{};
+    GetClientRect(g_userHwnd, &cr);
+    if (cr.right >= 320 && cr.bottom >= 240) g_ur.SetCanvasSize((UINT)cr.right, (UINT)cr.bottom);
+    g_userReady = true;
+    Glog("[user] UI window ready canvas=%ux%u\n", g_ur.CanvasW(), g_ur.CanvasH());
+    return true;
+}
+
+static void UserSetMode(bool on) {
+    if (on == g_userMode) return;
+    if (on) {
+        if (!g_worldReady) { Glog("[user] enter ignored: world not ready\n"); return; }
+        if (g_ctrlSlot >= 0) DisableUserManualIf(g_ctrlSlot);   
+        g_userMode = true;
+        for (int i = 0; i < PET_MAX; ++i) g_pets[i].bandSync = -1;   
+        bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        g_userPrevEsc = escNow;
+        g_userPrevL = g_userPrevR = false;
+        if (g_worldHwnd) {   
+            LONG_PTR s = GetWindowLongPtrW(g_worldHwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(g_worldHwnd, GWL_EXSTYLE, s & ~WS_EX_TRANSPARENT);
+            SetWindowPos(g_worldHwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        if (g_userReady && g_userHwnd)
+            SetWindowPos(g_userHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        Glog("[user] enter player mode sel=%d\n", g_userSelBlock);
+    } else {
+        if (g_uContKind != 0) UserCloseContainer();
+        chest::CloseAllOpened();
+        g_userCarried.clear();
+        g_userCarriedCreative = false;
+        g_userMode = false;
+        for (int i = 0; i < PET_MAX; ++i) g_pets[i].bandSync = -1;   
+        if (g_worldHwnd) {   
+            LONG_PTR s = GetWindowLongPtrW(g_worldHwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(g_worldHwnd, GWL_EXSTYLE, s | WS_EX_TRANSPARENT);
+            SetWindowPos(g_worldHwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        if (g_userHwnd) ShowWindow(g_userHwnd, SW_HIDE);
+        Glog("[user] leave player mode\n");
+    }
+}
+
+
+static ItemStack* UserContSlotPtr(int idx) {
+    if (g_uContKind == 1) return chest::SlotPtr(g_uContBand, g_uContCol, g_uContRow, idx);
+    if (g_uContKind == 2) {
+        furnace::State* st = furnace::Find(g_uContBand, g_uContCol, g_uContRow);
+        if (!st) st = &furnace::GetOrCreate(g_uContBand, g_uContCol, g_uContRow);
+        return (st && idx >= 0 && idx < 3) ? &st->items[idx] : nullptr;
+    }
+    return nullptr;
+}
+static int UserWorldBlockAt(int band, int col, int row) {
+    const auto& m = (band == 0) ? g_world : g_worldBg;
+    auto it = m.find(CellKey(col, row));
+    return it != m.end() ? it->second : -1;
+}
+
+static void UserOpenChest(int band, int col, int row) {
+    if (!chest::IsChestBlockAt(band, col, row)) return;
+    if (g_uContKind != 0) UserCloseContainer();
+    chest::OpenAt(band, col, row);
+    g_uContKind = 1; g_uContBand = band; g_uContCol = col; g_uContRow = row;
+    g_userCarried.clear();
+    g_userCarriedCreative = false;
+    Glog("[user] open chest band=%d cell=(%d,%d) slots=%d\n",
+         band, col, row, chest::SlotCountAt(band, col, row));
+}
+
+static void UserOpenFurnace(int band, int col, int row) {
+    if (UserWorldBlockAt(band, col, row) != 124) return;
+    if (g_uContKind != 0) UserCloseContainer();
+    furnace::GetOrCreate(band, col, row);
+    g_uContKind = 2; g_uContBand = band; g_uContCol = col; g_uContRow = row;
+    g_userCarried.clear();
+    g_userCarriedCreative = false;
+    Glog("[user] open furnace band=%d cell=(%d,%d)\n", band, col, row);
+}
+
+static void UserCloseContainer() {
+    if (g_uContKind == 0) { g_userCarried.clear(); return; }
+    const int kind = g_uContKind, b = g_uContBand, c = g_uContCol, r = g_uContRow;
+    if (g_userCarriedCreative) {   
+        g_userCarried.clear();
+        g_userCarriedCreative = false;
+    }
+    ItemStack beforeIn;
+    furnace::Ref fr{ b, c, r };
+    if (kind == 2) {
+        if (ItemStack* s0 = UserContSlotPtr(0)) beforeIn = *s0;
+    }
+    if (!g_userCarried.isEmpty()) {
+        
+        ItemStack left = g_userCarried;
+        const int n = (kind == 1) ? chest::SlotCountAt(b, c, r) : 3;
+        for (int pass = 0; pass < 2 && !left.isEmpty(); ++pass) {
+            for (int i = 0; i < n && !left.isEmpty(); ++i) {
+                if (kind == 2 && !furnace::CanPlaceItem(i, left)) continue;   
+                ItemStack* s = UserContSlotPtr(i);
+                if (!s) continue;
+                if (pass == 0) {
+                    if (s->isEmpty() || s->item != left.item || s->damage != left.damage) continue;
+                    const int maxS = std::max(1, mc::MaxStackSize(left.item));
+                    const int room = maxS - s->count;
+                    if (room <= 0) continue;
+                    const int mv = std::min(room, left.count);
+                    s->count += mv;
+                    left.count -= mv;
+                    if (left.count <= 0) left.clear();
+                } else if (s->isEmpty()) {
+                    *s = left;
+                    left.clear();
+                }
+            }
+        }
+        if (kind == 2) furnace::NotifyInputChanged(fr, beforeIn);
+        if (!left.isEmpty()) DropStackAtCell(c, r, b, left.item, left.count);
+        g_userCarried.clear();
+    }
+    if (kind == 1) chest::CloseAt(b, c, r);
+    g_uContKind = 0; g_uContBand = -1; g_uContCol = g_uContRow = 0;
+    Glog("[user] close %s band=%d cell=(%d,%d)\n", kind == 1 ? "chest" : "furnace", b, c, r);
+}
+
+static void UserSlotClick(int idx, bool rightBtn) {
+    if (g_uContKind == 0) return;
+    ItemStack* s = UserContSlotPtr(idx);
+    if (!s) return;
+    const bool furn = (g_uContKind == 2);
+    const furnace::Ref fr{ g_uContBand, g_uContCol, g_uContRow };
+    ItemStack beforeIn;
+    if (furn && idx == 0) beforeIn = *s;
+    auto mayPlace = [&](const ItemStack& st) { return !furn || furnace::CanPlaceItem(idx, st); };
+    ItemStack& C = g_userCarried;
+    if (!rightBtn) {
+        
+        if (C.isEmpty()) {
+            if (!s->isEmpty()) { C = *s; s->clear(); g_userCarriedCreative = false; }
+        } else if (s->isEmpty()) {
+            if (mayPlace(C)) { *s = C; C.clear(); g_userCarriedCreative = false; }
+        } else if (s->item == C.item && s->damage == C.damage) {
+            const int maxS = std::max(1, mc::MaxStackSize(s->item));
+            const int mv = std::min(std::max(0, maxS - s->count), C.count);
+            if (mv > 0 && mayPlace(C)) {
+                s->count += mv; C.count -= mv;
+                if (C.count <= 0) { C.clear(); g_userCarriedCreative = false; }
+            }
+        } else if (mayPlace(C)) {
+            std::swap(*s, C);
+            g_userCarriedCreative = false;   
+        }
+    } else {
+        
+        if (C.isEmpty()) {
+            if (!s->isEmpty()) {
+                const int take = (s->count + 1) / 2;
+                C = *s; C.count = take;
+                s->count -= take;
+                if (s->count <= 0) s->clear();
+                g_userCarriedCreative = false;
+            }
+        } else if (!s->isEmpty() && s->item == C.item && s->damage == C.damage) {
+            const int maxS = std::max(1, mc::MaxStackSize(s->item));
+            if (s->count < maxS && mayPlace(C)) {
+                s->count += 1; C.count -= 1;
+                if (C.count <= 0) { C.clear(); g_userCarriedCreative = false; }
+            }
+        } else if (s->isEmpty()) {
+            if (mayPlace(C)) {
+                *s = C; s->count = 1; C.count -= 1;
+                if (C.count <= 0) { C.clear(); g_userCarriedCreative = false; }
+            }
+        }
+    }
+    if (furn && idx == 0) furnace::NotifyInputChanged(fr, beforeIn);   
+    Glog("[user] %s slot=%d -> slot(id=%d x%d) carried(id=%d x%d)\n",
+         furn ? "furnace" : "chest", idx, s->isEmpty() ? -1 : s->item, s->isEmpty() ? 0 : s->count,
+         C.isEmpty() ? -1 : C.item, C.isEmpty() ? 0 : C.count);
+}
+
+static void UserUiClick(int px, int py, bool rightBtn) {
+    if (!g_userMode) return;
+    EnsureUserPalette();
+    const UserLayout L = UserUiLayout();
+    const float fx = (float)px, fy = (float)py;
+    
+    const int pcols = 7, pcnt = (int)g_userPalette.size();
+    for (int i = 0; i < pcnt; ++i) {
+        const int ix = i % pcols, iy = i / pcols;
+        const float x0 = L.palX + ix * L.palCell, y0 = L.palY + iy * L.palCell;
+        if (fx >= x0 && fx < x0 + L.palCell && fy >= y0 && fy < y0 + L.palCell) {
+            const int id = g_userPalette[i];
+            g_userSelBlock = IsItem(id) ? -1 : id;
+            if (g_uContKind != 0) {   
+                const int n = rightBtn ? 1 : std::max(1, mc::MaxStackSize(id));
+                g_userCarried = MakeItemStack(id, n);
+                g_userCarriedCreative = true;
+                Glog("[user] palette pick id=%d x%d sel=%d\n", id, g_userCarried.count, g_userSelBlock);
+            } else {                     
+                g_userCarried.clear();
+                g_userCarriedCreative = false;
+                Glog("[user] palette select id=%d sel=%d\n", id, g_userSelBlock);
+            }
+            return;
+        }
+    }
+    
+    if (g_uContKind == 1) {
+        const int n = chest::SlotCountAt(g_uContBand, g_uContCol, g_uContRow);
+        for (int i = 0; i < n; ++i) {
+            const int ix = i % 9, iy = i / 9;
+            const float x0 = L.chestX + ix * L.chestCell, y0 = L.chestY + iy * L.chestCell;
+            if (fx >= x0 && fx < x0 + L.chestCell && fy >= y0 && fy < y0 + L.chestCell) {
+                UserSlotClick(i, rightBtn);
+                return;
+            }
+        }
+    } else if (g_uContKind == 2) {
+        for (int i = 0; i < 3; ++i) {
+            const float x0 = L.furX + kUserFurnSlotX[i], y0 = L.furY + kUserFurnSlotY[i];
+            if (fx >= x0 - 1 && fx < x0 + 17 && fy >= y0 - 1 && fy < y0 + 17) {
+                UserSlotClick(i, rightBtn);
+                return;
+            }
+        }
+    }
+}
+
+static void UserWorldClick(int sx, int sy, bool rightBtn, bool shift) {
+    if (!g_userMode) return;
+    if (g_uContKind != 0) { UserCloseContainer(); return; }   
+    const float bs = BLOCK_PX * g_scale;
+    if (bs <= 0.1f) return;
+    const int col = (int)std::floor(((float)sx - g_worldOx) / bs);
+    const int row = (int)std::floor((g_worldGround - (float)sy) / bs);
+    if (row < 0) return;   
+    const long long key = CellKey(col, row);
+    auto fgIt = g_world.find(key);
+    auto bgIt = g_worldBg.find(key);
+    const bool fgE = fgIt != g_world.end();
+    const bool bgE = bgIt != g_worldBg.end();
+    const int fgId = fgE ? fgIt->second : -1;
+    const int bgId = bgE ? bgIt->second : -1;
+    if (!rightBtn) {
+        
+        if (!fgE && !bgE) return;
+        const bool isBg = !fgE;
+        const int brokenId = isBg ? bgId : fgId;
+        const bool prevDrops = g_noBlockDrops;
+        g_userActing = true;
+        g_noBlockDrops = true;   
+        BreakBlockAt(col, row, isBg);
+        g_noBlockDrops = prevDrops;
+        g_userActing = false;
+        Glog("[user] break id=%d at (%d,%d) band=%d\n", brokenId, col, row, isBg ? 1 : 0);
+        return;
+    }
+    
+    if (!shift) {
+        auto contKind = [](int id) -> int {
+            return id == chest::kChestBlock ? 1 : (id == 124 ? 2 : 0);
+        };
+        if (fgE) {   
+            if (contKind(fgId)) {
+                if (contKind(fgId) == 1) UserOpenChest(0, col, row);
+                else UserOpenFurnace(0, col, row);
+                return;
+            }
+        } else if (bgE && contKind(bgId)) {   
+            if (contKind(bgId) == 1) UserOpenChest(1, col, row);
+            else UserOpenFurnace(1, col, row);
+            return;
+        }
+    }
+    
+    const int id = g_userSelBlock;
+    if (id < 0 || IsItem(id)) return;
+    int band = -1;
+    if (!bgE) band = 1;
+    else if (!fgE) band = 0;
+    if (band < 0) { Glog("[user] place blocked: cell full (%d,%d)\n", col, row); return; }
+    g_userActing = true;
+    const bool ok = PlaceBlockGate(col, row, band, id, true);
+    g_userActing = false;
+    if (ok) Glog("[user] placed id=%d at (%d,%d) band=%d\n", id, col, row, band);
+}
+
+static void UserPollInput() {
+    if (!g_userMode) return;
+    const bool esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+    if (esc && !g_userPrevEsc) {
+        if (g_uContKind != 0) UserCloseContainer();
+        else UserSetMode(false);
+    }
+    g_userPrevEsc = esc;
+    
+    if (g_uContKind == 1 && !chest::IsChestBlockAt(g_uContBand, g_uContCol, g_uContRow))
+        UserCloseContainer();
+    else if (g_uContKind == 2 && UserWorldBlockAt(g_uContBand, g_uContCol, g_uContRow) != 124)
+        UserCloseContainer();
+}
+
+static void RenderUserUI() {
+    if (!g_userMode) {
+        if (g_userHwnd && IsWindowVisible(g_userHwnd)) ShowWindow(g_userHwnd, SW_HIDE);
+        return;
+    }
+    if (!UserUiEnsure()) return;
+    EnsureUserPalette();
+    if (g_userHwnd && !IsWindowVisible(g_userHwnd))
+        SetWindowPos(g_userHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    else if (g_userHwnd && GetWindow(g_userHwnd, GW_HWNDPREV))   
+        SetWindowPos(g_userHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    const UserLayout L = UserUiLayout();
+    g_ur.BeginFrame();
+    auto quad = [&](float x0, float y0, float x1, float y1, float z,
+                    float r, float g, float b, float a) {
+        g_ur.PushUiTexCol(x0, y0, x1, y1, z, Renderer::GT_WHITE, 0.0f, 0.0f, 1.0f, 1.0f, a, r, g, b);
+    };
+    auto panel = [&](float x0, float y0, float w, float h) {
+        quad(x0 - 2, y0 - 2, x0 + w + 2, y0 + h + 2, 0.158f, 0.33f, 0.37f, 0.45f, 1.0f);
+        quad(x0, y0, x0 + w, y0 + h, 0.150f, 0.115f, 0.130f, 0.170f, 1.0f);
+    };
+    
+    quad(0, 0, L.W, L.H, 0.20f, 0.045f, 0.050f, 0.065f, 1.0f);
+    quad(0, 0, L.W, 36, 0.19f, 0.10f, 0.13f, 0.19f, 1.0f);
+    quad(0, 34, L.W, 36, 0.185f, 0.32f, 0.45f, 0.72f, 1.0f);
+    g_ur.PushUiText("PLAYER MODE", L.ox + 18, L.oy + 11, 1.5f, 0.03f, 1.0f, 1.0f, 1.0f, 1.0f, true);
+    g_ur.PushUiText("ESC: close container / exit", L.ox + 720 - 214, L.oy + 14, 1.0f, 0.03f, 0.72f, 0.78f, 0.90f, 1.0f, true);
+
+    POINT cp{};
+    GetCursorPos(&cp);
+    if (g_userHwnd) ScreenToClient(g_userHwnd, &cp);
+    const float mx = (float)cp.x, my = (float)cp.y;
+
+    
+    panel(L.chestPanelX, L.chestPanelY, L.chestPanelW, L.chestPanelH);
+    const bool contOpen = (g_uContKind != 0);
+    const int chestSlots = (g_uContKind == 1) ? chest::SlotCountAt(g_uContBand, g_uContCol, g_uContRow) : 0;
+    char buf[256];
+    auto drawSlotCount = [&](const ItemStack& st, float x0, float y0, float cell) {
+        if (st.count <= 1) return;
+        snprintf(buf, sizeof(buf), "%d", st.count);
+        const float tw = g_ur.UiTextWidth(buf, 1.0f);
+        g_ur.PushUiText(buf, x0 + cell - 3 - tw, y0 + cell - 11, 1.0f, 0.03f,
+                        1.0f, 1.0f, 1.0f, 1.0f, true);
+    };
+    auto drawVanillaSlot = [&](const ItemStack* s, float x0, float y0) {
+        const bool hover = mx >= x0 - 1 && mx < x0 + 17 && my >= y0 - 1 && my < y0 + 17;
+        if (hover) quad(x0 - 1, y0 - 1, x0 + 17, y0 + 17, 0.070f, 0.50f, 0.72f, 1.0f, 0.85f);
+        if (!s || s->isEmpty()) return;
+        g_ur.PushItemIcon(s->item, x0 + 8.0f, y0 + 8.0f, 10.0f, 1.0f, 0.04f);
+        if (s->count > 1) {
+            snprintf(buf, sizeof(buf), "%d", s->count);
+            const float tw = g_ur.UiTextWidth(buf, 1.0f);
+            g_ur.PushUiText(buf, x0 + 16 - tw, y0 + 7, 1.0f, 0.03f, 1.0f, 1.0f, 1.0f, 1.0f, true);
+        }
+    };
+    if (g_uContKind == 1) {
+        snprintf(buf, sizeof(buf), "CHEST  %d SLOTS%s", chestSlots, chestSlots > 27 ? "  (DOUBLE)" : "");
+        g_ur.PushUiText(buf, L.chestPanelX + 10, L.chestPanelY + 11, 1.25f, 0.03f, 1.0f, 0.86f, 0.42f, 1.0f, true);
+        for (int i = 0; i < chestSlots; ++i) {
+            const int ix = i % 9, iy = i / 9;
+            const float x0 = L.chestX + ix * L.chestCell, y0 = L.chestY + iy * L.chestCell;
+            const bool hover = mx >= x0 && mx < x0 + L.chestCell && my >= y0 && my < y0 + L.chestCell;
+            if (hover) quad(x0 - 2, y0 - 2, x0 + L.chestCell + 2, y0 + L.chestCell + 2, 0.119f, 0.50f, 0.72f, 1.0f, 1.0f);
+            quad(x0, y0, x0 + L.chestCell, y0 + L.chestCell, 0.120f, 0.30f, 0.33f, 0.40f, 1.0f);
+            quad(x0 + 1, y0 + 1, x0 + L.chestCell - 1, y0 + L.chestCell - 1, 0.116f, 0.135f, 0.150f, 0.190f, 1.0f);
+            ItemStack* s = chest::SlotPtr(g_uContBand, g_uContCol, g_uContRow, i);
+            if (s && !s->isEmpty()) {
+                g_ur.PushItemIcon(s->item, x0 + L.chestCell * 0.5f, y0 + L.chestCell * 0.5f,
+                                  L.chestCell * 0.52f, 1.0f, 0.04f);
+                drawSlotCount(*s, x0, y0, L.chestCell);
+            }
+        }
+    } else if (g_uContKind == 2) {
+        g_ur.PushUiText("FURNACE  (input / fuel / output)", L.chestPanelX + 10, L.chestPanelY + 11, 1.25f, 0.03f,
+                        1.0f, 0.60f, 0.34f, 1.0f, true);
+        
+        g_ur.PushUiTex(L.furX, L.furY, L.furX + 176.0f, L.furY + 166.0f, 0.090f, Renderer::GT_FURNACE,
+                       0.0f, 0.0f, 176.0f / 256.0f, 166.0f / 256.0f, 1.0f);
+        furnace::State* st = furnace::Find(g_uContBand, g_uContCol, g_uContRow);
+        if (st && st->fuelLeft > 0) {
+            const int litSpan = st->fuelSpan == 0 ? 200 : st->fuelSpan;
+            const float litRatio = std::clamp((float)st->fuelLeft / (float)litSpan, 0.0f, 1.0f);
+            int flameHeight = std::clamp((int)std::ceil(litRatio * 13.0f) + 1, 0, 14);
+            if (flameHeight > 0) {
+                const float top = L.furY + 36.0f + (14.0f - (float)flameHeight);
+                const float bot = L.furY + 36.0f + 14.0f;
+                g_ur.PushUiTex(L.furX + 56.0f, top, L.furX + 70.0f, bot, 0.085f, Renderer::GT_FURNACE_LIT,
+                               0.0f, (14.0f - (float)flameHeight) / 14.0f, 1.0f, 1.0f, 1.0f);
+            }
+        }
+        const float burnRatio = (st && st->cookSpan != 0 && st->cookDone != 0)
+                                    ? std::clamp((float)st->cookDone / (float)st->cookSpan, 0.0f, 1.0f)
+                                    : 0.0f;
+        const int arrowWidth = std::clamp((int)std::ceil(burnRatio * 24.0f), 0, 24);
+        if (arrowWidth > 0) {
+            g_ur.PushUiTex(L.furX + 79.0f, L.furY + 34.0f, L.furX + 79.0f + (float)arrowWidth, L.furY + 50.0f,
+                           0.085f, Renderer::GT_FURNACE_BURN, 0.0f, 0.0f, (float)arrowWidth / 24.0f, 1.0f, 1.0f);
+        }
+        for (int i = 0; i < 3; ++i)
+            drawVanillaSlot(UserContSlotPtr(i), L.furX + kUserFurnSlotX[i], L.furY + kUserFurnSlotY[i]);
+        g_ur.PushUiText("Pick items from the palette on the right, then click slots.",
+                        L.chestPanelX + 10, L.chestPanelY + 232, 1.0f, 0.03f, 0.70f, 0.75f, 0.84f, 1.0f, true);
+        g_ur.PushUiText("Input: raw iron / ore / food   Fuel: coal / planks / sticks",
+                        L.chestPanelX + 10, L.chestPanelY + 246, 1.0f, 0.03f, 0.70f, 0.75f, 0.84f, 1.0f, true);
+    } else {
+        g_ur.PushUiText("CONTAINER", L.chestPanelX + 10, L.chestPanelY + 11, 1.25f, 0.03f, 0.62f, 0.66f, 0.76f, 1.0f, true);
+        g_ur.PushUiText("Right-click a chest or furnace in the world", L.chestPanelX + 10, L.chestPanelY + 46, 1.0f,
+                        0.03f, 0.72f, 0.76f, 0.86f, 1.0f, true);
+        g_ur.PushUiText("LMB breaks the block (foreground first).", L.chestPanelX + 10, L.chestPanelY + 66, 1.0f,
+                        0.03f, 0.62f, 0.66f, 0.76f, 1.0f, true);
+        g_ur.PushUiText("RMB places the selected block: wallpaper layer first,", L.chestPanelX + 10, L.chestPanelY + 86, 1.0f,
+                        0.03f, 0.62f, 0.66f, 0.76f, 1.0f, true);
+        g_ur.PushUiText("then RMB again on the same cell places a foreground layer.", L.chestPanelX + 10, L.chestPanelY + 102, 1.0f,
+                        0.03f, 0.62f, 0.66f, 0.76f, 1.0f, true);
+    }
+
+    
+    panel(L.palPanelX, L.palPanelY, L.palPanelW, L.palPanelH);
+    g_ur.PushUiText("CREATIVE PALETTE", L.palPanelX + 10, L.palPanelY + 11, 1.25f, 0.03f,
+                    0.55f, 0.88f, 0.62f, 1.0f, true);
+    const int pcols = 7, pcnt = (int)g_userPalette.size();
+    for (int i = 0; i < pcnt; ++i) {
+        const int ix = i % pcols, iy = i / pcols;
+        const float x0 = L.palX + ix * L.palCell, y0 = L.palY + iy * L.palCell;
+        const int id = g_userPalette[i];
+        const bool hover = mx >= x0 && mx < x0 + L.palCell && my >= y0 && my < y0 + L.palCell;
+        const bool carried = (!g_userCarried.isEmpty() && g_userCarried.item == id);
+        const bool selected = (g_userSelBlock == id);
+        if (hover) quad(x0 - 2, y0 - 2, x0 + L.palCell + 2, y0 + L.palCell + 2, 0.119f, 0.50f, 0.72f, 1.0f, 1.0f);
+        else if (carried) quad(x0 - 2, y0 - 2, x0 + L.palCell + 2, y0 + L.palCell + 2, 0.119f, 0.92f, 0.94f, 0.98f, 1.0f);
+        else if (selected) quad(x0 - 2, y0 - 2, x0 + L.palCell + 2, y0 + L.palCell + 2, 0.119f, 1.0f, 0.82f, 0.25f, 1.0f);
+        quad(x0, y0, x0 + L.palCell, y0 + L.palCell, 0.120f, 0.30f, 0.33f, 0.40f, 1.0f);
+        quad(x0 + 1, y0 + 1, x0 + L.palCell - 1, y0 + L.palCell - 1, 0.116f, 0.155f, 0.170f, 0.215f, 1.0f);
+        g_ur.PushItemIcon(id, x0 + L.palCell * 0.5f, y0 + L.palCell * 0.5f, L.palCell * 0.52f, 1.0f, 0.04f);
+    }
+
+    
+    const float ty = L.oy + 344.0f;
+    g_ur.PushUiText("WORLD  LMB: break block (foreground first)   RMB: open container / place selected block   Shift+RMB: force place",
+                    L.ox + 16, ty, 1.0f, 0.03f, 0.86f, 0.90f, 0.96f, 1.0f, true);
+    g_ur.PushUiText("PLACE  first RMB = wallpaper layer (behind pets); RMB again on that cell = foreground layer on top",
+                    L.ox + 16, ty + 12, 1.0f, 0.03f, 0.86f, 0.90f, 0.96f, 1.0f, true);
+    g_ur.PushUiText("PANEL  LMB: take / deposit stack   RMB: take half / place one   ESC: close container / exit mode",
+                    L.ox + 16, ty + 24, 1.0f, 0.03f, 0.86f, 0.90f, 0.96f, 1.0f, true);
+    const char* selName = g_userSelBlock >= 0 ? UserItemName(g_userSelBlock) : "(none)";
+    if (g_userCarried.isEmpty())
+        snprintf(buf, sizeof(buf), "Selected: %s (#%d)   Hand: empty   Put items into a chest; AI pets will withdraw what they need.",
+                 selName, g_userSelBlock);
+    else
+        snprintf(buf, sizeof(buf), "Selected: %s (#%d)   Hand: %s x%d   Put items into a chest/furnace; AI pets withdraw what they need.",
+                 selName, g_userSelBlock, UserItemName(g_userCarried.item), g_userCarried.count);
+    g_ur.PushUiText(buf, L.ox + 16, ty + 38, 1.0f, 0.03f, 1.0f, 0.86f, 0.42f, 1.0f, true);
+
+    
+    if (!g_userCarried.isEmpty()) {
+        g_ur.PushItemIcon(g_userCarried.item, mx, my, 22.0f, 1.0f, 0.025f);
+        if (g_userCarried.count > 1) {
+            snprintf(buf, sizeof(buf), "%d", g_userCarried.count);
+            const float tw = g_ur.UiTextWidth(buf, 1.0f);
+            g_ur.PushUiText(buf, mx + 15 - tw, my + 4, 1.0f, 0.02f, 1.0f, 1.0f, 1.0f, 1.0f, true);
+        }
+    }
+    g_ur.EndFrame();
 }
 
 static bool g_guardFailed = false;
@@ -6799,8 +7625,11 @@ static bool ApplyDisplayChange(const DisplayEnv& ne) {
                 }
                 if (!placed) pt.inv.carried.clear();
             }
+            if (ukClose == 3) chest::CloseAt(pt.uiChestBand, pt.uiChestCol, pt.uiChestRow);
+            pt.aiUiOpen = false;
             pt.uiKind = 0;
             pt.uiFurnaceBand = 0; pt.uiFurnaceCol = 0; pt.uiFurnaceRow = 0;
+            pt.uiChestBand = 0; pt.uiChestCol = 0; pt.uiChestRow = 0;
         }
         pt.brain.clear();
         
@@ -7502,7 +8331,24 @@ static void AiSurvivalMineTick20(Pet& pt) {
 static int AiResolveItemCb(const wchar_t* name) {
     if (!name || !name[0]) return -1;
     bool unhold = false;
-    return ResolveHoldItemId(std::wstring(name), unhold);
+    const std::wstring raw(name);
+    int id = ResolveHoldItemId(raw, unhold);
+    if (id >= 0) return id;
+    
+    
+    std::wstring t;
+    for (wchar_t c : raw)
+        if (c != L' ' && c != L'\t' && c != L'\r' && c != L'\n') t += c;
+    if (!t.empty()) {
+        bool digits = true;
+        for (wchar_t c : t) if (c < L'0' || c > L'9') { digits = false; break; }
+        if (digits) {
+            const int n = _wtoi(t.c_str());
+            if (ValidHoldId(n)) return n;
+            if (n == 129 || n == 130) return n;   
+        }
+    }
+    return -1;
 }
 
 static int AiCraftCb(int itemId, int wantCount, int* craftedOut, int* craftsOut) {
@@ -7521,7 +8367,7 @@ struct AiSmeltCtx {
     bool active = false;
     int petId = 0;
     furnace::Ref ref{};
-    int item = -1;
+    int item = -1;          
     int want = 0;
 };
 static AiSmeltCtx g_aiSmelt;
@@ -7545,7 +8391,8 @@ static int AiSmeltBeginCb(int itemId, int wantCount) {
     Pet& pt = *g_cur;
     if (pt.invOpen) { Glog("[ai][smelt] pet%d blocked: UI open\n", pt.id); return -1; }
     if (wantCount <= 0) wantCount = 1;
-    if (!furnace::CanSmelt(MakeItemStack(itemId, 1))) {
+    const recipe::Recipe* srec = recipe::FindSmelting(MakeItemStack(itemId, 1));
+    if (!srec || !furnace::CanSmelt(MakeItemStack(itemId, 1))) {
         Glog("[ai][smelt] pet%d item=%d cannot smelt\n", pt.id, itemId);
         return -3;
     }
@@ -7570,14 +8417,34 @@ static int AiSmeltBeginCb(int itemId, int wantCount) {
             t += (long long)s->items[1].count * furnace::BurnDuration(s->items[1]);
         return t;
     };
-    long long have = fuelTicksInFurnace(st);
+    
+    auto bagTypeTicks = [&](int typeId) -> long long {
+        long long t = 0;
+        int rem = (typeId == itemId) ? want : 0;
+        for (int k = 0; k < 36; ++k) {
+            const ItemStack& s = pt.inv.slots[k];
+            if (s.isEmpty() || s.item != typeId || !furnace::IsFuelId(s.item)) continue;
+            int cnt = s.count;
+            if (rem > 0) {
+                int use = std::min(cnt, rem);
+                cnt -= use;
+                rem -= use;
+            }
+            if (cnt > 0) t += (long long)cnt * furnace::BurnDuration(s);
+        }
+        return t;
+    };
+    const long long furnaceTicks = fuelTicksInFurnace(st);
+    const int slotFuelId = st->items[1].isEmpty() ? -1 : st->items[1].item;
+    long long bagBest = 0;
     for (int k = 0; k < 36; ++k) {
         const ItemStack& s = pt.inv.slots[k];
         if (s.isEmpty() || !furnace::IsFuelId(s.item)) continue;
-        have += (long long)s.count * furnace::BurnDuration(s);
+        if (slotFuelId >= 0 && s.item != slotFuelId) continue;
+        bagBest = std::max(bagBest, bagTypeTicks(s.item));
     }
-    if (have < cookTicks) {
-        Glog("[ai][smelt] pet%d insufficient fuel: have=%lld need=%d ticks\n", pt.id, have, cookTicks);
+    if (furnaceTicks + bagBest < cookTicks) {
+        Glog("[ai][smelt] pet%d insufficient fuel: have=%lld need=%d ticks\n", pt.id, furnaceTicks + bagBest, cookTicks);
         return -4;
     }
     const int putIn = furnace::InsertFromInventory(pt, ref, 0, itemId, want);
@@ -7587,15 +8454,48 @@ static int AiSmeltBeginCb(int itemId, int wantCount) {
     while (guard++ < 64) {
         st = furnace::Find(ref.band, ref.col, ref.row);
         if (!st) return -1;
-        if (fuelTicksInFurnace(st) >= cookTicks) break;
+        const long long cur = fuelTicksInFurnace(st);
+        if (cur >= cookTicks) break;
+        const long long remainTicks = cookTicks - cur;
         const int fuelSlotItem = st->items[1].isEmpty() ? -1 : st->items[1].item;
-        int pick = -1, pickBurn = -1;
-        for (int k = 0; k < 36; ++k) {
-            const ItemStack& s = pt.inv.slots[k];
-            if (s.isEmpty() || !furnace::IsFuelId(s.item)) continue;
-            if (fuelSlotItem >= 0 && s.item != fuelSlotItem) continue;
-            const int bt = furnace::BurnDuration(s);
-            if (bt > pickBurn) { pickBurn = bt; pick = k; }
+        int pick = -1;
+        if (fuelSlotItem >= 0) {
+            for (int k = 0; k < 36; ++k) {
+                const ItemStack& s = pt.inv.slots[k];
+                if (!s.isEmpty() && s.item == fuelSlotItem && furnace::IsFuelId(s.item)) { pick = k; break; }
+            }
+        } else {
+            struct FuelType { int id; long long total; int burn; };
+            FuelType types[16];
+            int nt = 0;
+            for (int k = 0; k < 36; ++k) {
+                const ItemStack& s = pt.inv.slots[k];
+                if (s.isEmpty() || !furnace::IsFuelId(s.item)) continue;
+                int idx = -1;
+                for (int i = 0; i < nt; ++i) if (types[i].id == s.item) { idx = i; break; }
+                if (idx < 0 && nt < 16) {
+                    idx = nt++;
+                    types[idx] = { s.item, 0, furnace::BurnDuration(s) };
+                }
+                if (idx >= 0) types[idx].total += (long long)s.count * furnace::BurnDuration(s);
+            }
+            int bestIdx = -1;
+            
+            for (int i = 0; i < nt; ++i) {
+                if (types[i].total < remainTicks) continue;
+                if (bestIdx < 0 || types[i].total < types[bestIdx].total) bestIdx = i;
+            }
+            if (bestIdx < 0) {
+                for (int i = 0; i < nt; ++i)
+                    if (bestIdx < 0 || types[i].total > types[bestIdx].total) bestIdx = i;
+            }
+            if (bestIdx >= 0) {
+                const int pickId = types[bestIdx].id;
+                for (int k = 0; k < 36; ++k) {
+                    const ItemStack& s = pt.inv.slots[k];
+                    if (!s.isEmpty() && s.item == pickId) { pick = k; break; }
+                }
+            }
         }
         if (pick < 0) break;
         const int fuelId = pt.inv.slots[pick].item;
@@ -7604,19 +8504,25 @@ static int AiSmeltBeginCb(int itemId, int wantCount) {
     g_aiSmelt.active = true;
     g_aiSmelt.petId = pt.id;
     g_aiSmelt.ref = ref;
-    g_aiSmelt.item = itemId;
+    g_aiSmelt.item = srec->resultItem;   
     g_aiSmelt.want = putIn;
-    Glog("[ai][smelt] pet%d start item=%d x%d furnace=(band=%d,%d,%d) source=AI silent\n",
-         pt.id, itemId, putIn, ref.band, ref.col, ref.row);
+    furnace::SetAiSlow(ref, true);       
+    Glog("[ai][smelt] pet%d start input=%d result=%d x%d furnace=(band=%d,%d,%d) aiSlow=1 source=AI\n",
+         pt.id, itemId, srec->resultItem, putIn, ref.band, ref.col, ref.row);
     return 1;
+}
+
+static void AiSmeltDeactivate() {
+    if (g_aiSmelt.active) furnace::SetAiSlow(g_aiSmelt.ref, false);
+    g_aiSmelt.active = false;
 }
 
 static int AiSmeltPollCb() {
     if (!g_aiSmelt.active) return -1;
     Pet* pt = FindPetById(g_aiSmelt.petId);
-    if (!pt || !pt->alive || pt->surv.dead) { g_aiSmelt.active = false; return -1; }
+    if (!pt || !pt->alive || pt->surv.dead) { AiSmeltDeactivate(); return -1; }
     furnace::State* st = furnace::Find(g_aiSmelt.ref.band, g_aiSmelt.ref.col, g_aiSmelt.ref.row);
-    if (!st) { g_aiSmelt.active = false; return -1; }
+    if (!st) { AiSmeltDeactivate(); return -1; }
     const bool resultReady = !st->items[2].isEmpty() && st->items[2].item == g_aiSmelt.item &&
                              st->items[2].count >= g_aiSmelt.want;
     const bool finishedPartial = st->items[0].isEmpty() && st->fuelLeft <= 0 &&
@@ -7626,13 +8532,13 @@ static int AiSmeltPollCb() {
     int taken = 0;
     furnace::TakeSlotToInventory(*pt, g_aiSmelt.ref, 2, &taken);
     const bool full = taken >= g_aiSmelt.want;
-    Glog("[ai][smelt] pet%d done item=%d want=%d taken=%d -> %s (source=AI silent)\n",
+    Glog("[ai][smelt] pet%d done item=%d want=%d taken=%d -> %s (source=AI)\n",
          pt->id, g_aiSmelt.item, g_aiSmelt.want, taken, full ? "ok" : "partial");
-    g_aiSmelt.active = false;
+    AiSmeltDeactivate();
     return taken > 0 ? 1 : -1;
 }
 
-static void AiSmeltCancelCb() { g_aiSmelt.active = false; }
+static void AiSmeltCancelCb() { AiSmeltDeactivate(); }
 
 static int StartAiEat(Pet& pt, int wantId) {
     if (!pt.alive || pt.surv.dead) return -1;
@@ -7660,7 +8566,7 @@ static int StartAiEat(Pet& pt, int wantId) {
     const int slot = PetSurvivalPickItem(pickId);
     if (slot < 0) { g_cur = prev; return -2; }
     pt.hotbarSel = slot;
-    const bool ok = survival::StartEating(pt);
+    const bool ok = survival::StartEating(pt);   
     g_cur = prev;
     if (!ok) return -1;
     Glog("[ai][eat] pet%d start item=%d slot=%d food=%d/%d sat=%.1f (source=AI silent)\n",
@@ -7706,6 +8612,1035 @@ static void AutoEatTick20(Pet& mp) {
 }
 
 
+
+
+
+struct P1BadCell { int c = 0, r = 0, d = 0; unsigned long long until = 0; };
+
+struct Phase0SlotState {
+    unsigned long long nextEatNeedT = 0, nextSleepNeedT = 0, nextToolNeedT = 0;   
+    unsigned long long nextEatTryT = 0, nextSleepTryT = 0, nextToolTryT = 0;       
+    int needKind = 0;   
+    
+    bool digPending = false;                      
+    int digCol = 0, digRow = 0, digDeep = 0, digBlock = 0;
+    bool smeltPending = false;                    
+    int smeltResultItem = 0, smeltWant = 0, smeltHaveBefore = 0;
+    unsigned long long nextSmeltTryT = 0;         
+    bool chestPending = false;                    
+    int chestItem = 0, chestHaveBefore = 0, chestJustTook = 0;
+    unsigned long long nextChestTryT = 0;         
+    bool craftPending = false;                    
+    int craftItem = 0, craftHaveBefore = 0;
+    unsigned long long nextCraftTryT = 0;         
+    unsigned long long pickupCooldownUntil = 0;   
+    float pickupLastPx = -1e9f;                   
+    int pickupAttempts = 0;
+    P1BadCell bad[8] = {};                        
+};
+static Phase0SlotState g_p0State[PET_MAX];
+static constexpr unsigned long long kP0NeedCooldownMs = 45000;   
+static constexpr unsigned long long kP0ReqTtlMs = 30000;        
+static constexpr unsigned long long kP0GiveReserveMs = 15000;   
+static int g_p1SmeltPetId = 0;                                  
+
+
+struct Phase0HelpReq {
+    bool active = false;
+    int requesterId = 0, giverId = 0, itemId = 0, needKind = 0;   
+    unsigned long long expireT = 0;
+};
+static Phase0HelpReq g_p0Req[PET_MAX];                
+static unsigned long long g_p0GiveReserveT[PET_MAX];  
+
+static bool Phase0HasPickaxe(const Pet& pt) {
+    for (int k = 0; k < 36; ++k) {
+        int id = pt.inv.slots[k].item;
+        if (id <= 0) continue;
+        const mc::ItemProps* ip = mc::ItemById(id);
+        if (ip && ip->toolClass == ToolClass::Pickaxe) return true;
+    }
+    return false;
+}
+
+static bool Phase0HasEdibleInBag(const Pet& pt) {
+    for (int k = 0; k < 36; ++k) {
+        const ItemStack& st = pt.inv.slots[k];
+        if (!st.isEmpty() && survival::IsFoodItem(st.item)) return true;
+    }
+    return false;
+}
+
+
+static int Phase0FindCreativeGiver(const Pet& asker, int* slotOut = nullptr) {
+    int bestId = 0, bestSlot = -1;
+    float bestScore = 1e30f;
+    for (int i = 0; i < PET_MAX; ++i) {
+        Pet& o = g_pets[i];
+        if (!o.alive || &o == &asker) continue;
+        if (o.gameMode != GameMode::Creative) continue;
+        if (o.p.grabbed || o.p.sleeping || o.userManual || o.invOpen) continue;
+        float d = std::fabs(o.p.x - asker.p.x) * 0.001f + std::fabs(o.p.y - asker.p.y) * 0.0005f;
+        if (!AutoBrainMode(o.id)) d += 1e6f;   
+        if (d < bestScore) { bestScore = d; bestSlot = i; bestId = o.id; }
+    }
+    if (slotOut) *slotOut = bestSlot;
+    return bestId;
+}
+
+static void Phase0ClearReq(int slot) {
+    if (slot >= 0 && slot < PET_MAX) g_p0Req[slot] = Phase0HelpReq{};
+}
+
+
+static void Phase0NeedDone(int pi, int kind) {
+    if (pi < 0 || pi >= PET_MAX) return;
+    if (g_p0State[pi].needKind == kind) {
+        camp::ClearNeed(pi);
+        g_p0State[pi].needKind = 0;
+    }
+    if (g_p0Req[pi].active && g_p0Req[pi].needKind == kind) Phase0ClearReq(pi);
+}
+
+
+static bool Phase0AskCreative(int pi, Pet& mp, int needKind, int itemId, const wchar_t* askLine) {
+    int gslot = -1;
+    const int gid = Phase0FindCreativeGiver(mp, &gslot);
+    if (gid <= 0 || gslot < 0) return false;
+    Phase0HelpReq& r = g_p0Req[pi];
+    r.active = true;
+    r.requesterId = mp.id;
+    r.giverId = gid;
+    r.itemId = itemId;
+    r.needKind = needKind;
+    r.expireT = GetTickCount64() + kP0ReqTtlMs;
+    const std::wstring nm = mp.name.empty() ? L"Steve" : mp.name;
+    const std::wstring gname = g_pets[gslot].name.empty() ? L"Steve" : g_pets[gslot].name;
+    camp::SetNeed(pi, nm + L"：向 " + gname + L" 索要 " + camp::ItemZh(itemId));
+    std::wstring say = L"@" + std::to_wstring(gid) + L" " + askLine;
+    BrainSay(say, 3.0f);
+    Glog("[phase0] pet%d asks pet%d (creative) for item=%d kind=%d\n", mp.id, gid, itemId, needKind);
+    return true;
+}
+
+
+
+
+enum class P1Res { Done, Busy, Fail };
+
+static bool P1BlockInReach(const Pet& mp, int col, int row, int deep) {
+    return mining::InBlockInteractionRange(mp, col, row, deep);
+}
+
+static int P1DecodeCol(long long key) { return (int)(key >> 32); }
+static int P1DecodeRow(long long key) { return (int)(key & 0xffffffffu); }
+
+static bool P1IsBad(Phase0SlotState& cs, int c, int r, int d, unsigned long long now) {
+    for (const P1BadCell& b : cs.bad)
+        if (b.until > now && b.c == c && b.r == r && b.d == d) return true;
+    return false;
+}
+
+static void P1AddBad(Phase0SlotState& cs, int c, int r, int d, unsigned long long until) {
+    int slot = 0;
+    unsigned long long oldest = ~0ULL;
+    for (int i = 0; i < 8; ++i) {
+        if (cs.bad[i].c == c && cs.bad[i].r == r && cs.bad[i].d == d) { cs.bad[i].until = until; return; }
+        if (cs.bad[i].until < oldest) { oldest = cs.bad[i].until; slot = i; }
+    }
+    cs.bad[slot] = { c, r, d, until };
+}
+
+
+static int P1BestPickaxeTier(const Pet& mp, int* itemOut = nullptr) {
+    int bestTier = -1, bestItem = 0;
+    float bestSpeed = -1.0f;
+    for (int k = 0; k < 36; ++k) {
+        const ItemStack& st = mp.inv.slots[k];
+        if (st.isEmpty()) continue;
+        const mc::ItemProps* ip = mc::ItemById(st.item);
+        if (!ip || ip->toolClass != ToolClass::Pickaxe) continue;
+        const int tier = (int)ip->toolTier;
+        if (tier > bestTier || (tier == bestTier && ip->toolSpeed > bestSpeed)) {
+            bestTier = tier;
+            bestItem = st.item;
+            bestSpeed = ip->toolSpeed;
+        }
+    }
+    if (itemOut) *itemOut = bestItem;
+    return bestTier;
+}
+
+
+static int P1BestToolForBlock(const Pet& mp, int blockId) {
+    const mc::BlockProps* bp = mc::BlockById(blockId);
+    if (!bp) return 0;
+    int best = 0;
+    float bestSpeed = -1.0f;
+    for (int k = 0; k < 36; ++k) {
+        const ItemStack& st = mp.inv.slots[k];
+        if (st.isEmpty()) continue;
+        const mc::ItemProps* ip = mc::ItemById(st.item);
+        if (!ip) continue;
+        if (ip->toolClass == ToolClass::None || ip->toolClass == ToolClass::Sword || ip->toolClass == ToolClass::Spear) continue;
+        if (!mc::ToolMatchesBlock(ip, bp)) continue;
+        if (bp->requiresCorrectTool && !mining::CorrectToolForHarvest(bp, MakeItemStack(st.item, 1))) continue;
+        if (ip->toolSpeed > bestSpeed) { bestSpeed = ip->toolSpeed; best = st.item; }
+    }
+    return best;
+}
+
+
+static int P1GatherBlocksFor(int itemId, int blocks[2]) {
+    blocks[0] = 0;
+    blocks[1] = 0;
+    switch (itemId) {
+    case 129: blocks[0] = 129; return 1;   
+    case 3:   blocks[0] = 1; blocks[1] = 3; return 2;   
+    case 2001: blocks[0] = 52; return 1;  
+    case 2011: blocks[0] = 53; return 1;  
+    default: return 0;
+    }
+}
+
+static bool P1WorldHasBlock(int blockId) {
+    for (const auto& kv : g_world) if (kv.second == blockId) return true;
+    for (const auto& kv : g_worldBg) if (kv.second == blockId) return true;
+    return false;
+}
+
+
+static bool P1FindNearestBlock(const Pet& mp, const int* blockIds, int nIds, bool inReachOnly,
+                               Phase0SlotState* cs, int* oc, int* orow, int* odeep, int* obid) {
+    const float bs = BLOCK_PX * g_scale;
+    if (bs < 0.01f) return false;
+    const float pc = (mp.p.x - g_worldOx) / bs;
+    const unsigned long long now = GetTickCount64();
+    bool found = false;
+    float bestDist = 1e30f;
+    int bc = 0, br = 0, bd = 0, bid = 0;
+    for (int d = 0; d < 2; ++d) {
+        const auto& w = d ? g_worldBg : g_world;
+        for (const auto& kv : w) {
+            const int id = kv.second;
+            bool match = false;
+            for (int i = 0; i < nIds; ++i) if (blockIds[i] == id) { match = true; break; }
+            if (!match) continue;
+            const int c = P1DecodeCol(kv.first);
+            const int r = P1DecodeRow(kv.first);
+            if (cs && P1IsBad(*cs, c, r, d, now)) continue;
+            if (inReachOnly && !P1BlockInReach(mp, c, r, d)) continue;
+            const float dist = std::fabs((c + 0.5f) - pc) + std::fabs((float)r - 0.5f) * 0.2f + (d ? 0.1f : 0.0f);
+            if (dist < bestDist) { bestDist = dist; found = true; bc = c; br = r; bd = d; bid = id; }
+        }
+    }
+    if (!found) return false;
+    if (oc) *oc = bc;
+    if (orow) *orow = br;
+    if (odeep) *odeep = bd;
+    if (obid) *obid = bid;
+    return true;
+}
+
+static bool P1FindBlock(const Pet& mp, int blockId, bool inReachOnly, Phase0SlotState* cs,
+                        int* oc, int* orow, int* odeep) {
+    return P1FindNearestBlock(mp, &blockId, 1, inReachOnly, cs, oc, orow, odeep, nullptr);
+}
+
+
+struct P1PlaceCand { int col = 0, row = 0, deep = 0; };
+static bool P1PlaceCandidates(const Pet& mp, int itemId, std::vector<P1PlaceCand>& out) {
+    out.clear();
+    if (CountPetItem(mp, itemId) <= 0) return false;
+    const float bs = BLOCK_PX * g_scale;
+    if (bs < 0.01f) return false;
+    const int pcol = (int)std::floor((mp.p.x - g_worldOx) / bs);
+    static const int kOffs[] = { 1, -1, 2, -2 };
+    for (int d : { 1, 0 }) {
+        for (int off : kOffs) {
+            const int c = pcol + off;
+            for (int r = 0; r <= 1; ++r) {
+                if (!P1BlockInReach(mp, c, r, d)) continue;
+                if (!CanPlaceGate(c, r, d, true, itemId)) continue;
+                out.push_back(P1PlaceCand{ c, r, d });
+            }
+        }
+    }
+    return !out.empty();
+}
+
+static bool P1CanPlaceNear(Pet& mp, int itemId) {
+    std::vector<P1PlaceCand> cands;
+    return P1PlaceCandidates(mp, itemId, cands);
+}
+
+
+class P1PlaceGoal : public Goal {
+public:
+    P1PlaceGoal(int item, std::wstring say) : item_(item), say_(std::move(say)) {}
+    const char* name() const override { return "p1_place"; }
+    void start() override {
+        t_ = 0.0f; idx_ = 0; st_ = St::Aim;
+        cands_.clear();
+        if (g_cur) P1PlaceCandidates(*g_cur, item_, cands_);
+        Glog("[p1] pet%d place begin item=%d cands=%d\n",
+             g_cur ? g_cur->id : 0, item_, (int)cands_.size());
+    }
+    bool tick(float dt) override {
+        Pet* mp = g_cur;
+        if (!mp) return false;
+        if (idx_ >= (int)cands_.size()) {
+            Glog("[p1] pet%d place failed item=%d\n", mp->id, item_);
+            return false;
+        }
+        const P1PlaceCand tgt = cands_[idx_];
+        t_ += dt;
+        auto aim = [&]() {
+            g_p.AimAt(BlockX0(tgt.col) + PetBS() * 0.5f,
+                      BlockTopY(tgt.row) + PetBS() * 0.5f,
+                      g_p.z - (tgt.deep ? 1.5f : 0.5f));
+        };
+        if (st_ == St::Aim) {
+            aim();
+            if (g_p.AimReady() || t_ > 2.2f) {
+                g_p.Swing();
+                t_ = 0.0f;
+                st_ = St::Act;
+            }
+            return true;
+        }
+        aim();
+        if (g_p.GetPose().attackTime >= 0.5f || t_ > 0.5f) {
+            if (CanPlaceGate(tgt.col, tgt.row, tgt.deep, true, item_)) {
+                const int slot = PetSurvivalPickItem(item_);
+                if (slot >= 0) {
+                    mp->hotbarSel = slot;
+                    g_hotbarSel = slot;
+                }
+                if (PlaceBlockGate(tgt.col, tgt.row, tgt.deep, item_, true)) {
+                    Glog("[p1] pet%d placed item=%d at col=%d row=%d deep=%d\n",
+                         mp->id, item_, tgt.col, tgt.row, tgt.deep);
+                    if (!say_.empty()) BrainSay(say_, 2.5f);
+                    return false;
+                }
+            }
+            ++idx_;      
+            t_ = 0.0f;
+            st_ = St::Aim;
+        }
+        return true;
+    }
+private:
+    enum class St { Aim, Act };
+    int item_;
+    std::wstring say_;
+    std::vector<P1PlaceCand> cands_;
+    int idx_ = 0;
+    St st_ = St::Aim;
+    float t_ = 0.0f;
+};
+
+
+
+
+static bool P1StartAction(Pet& mp, int kind, int item, int want, int times, bool bag2x2, float dur, const std::wstring& say) {
+    (void)times; (void)bag2x2; (void)dur;
+    if (!g_cur || g_cur != &mp) return false;
+    if (kind == 0) {
+        const std::wstring arg = std::to_wstring(item) + L" " + std::to_wstring(std::max(1, want));
+        return SkillDispatch("craft", arg.c_str());
+    }
+    if (!P1CanPlaceNear(mp, item)) return false;
+    g_brain.enqueue(new P1PlaceGoal(item, say));
+    return true;
+}
+
+static const recipe::Recipe* P1FindCraftRecipe(int itemId) {
+    
+    switch (itemId) {
+    case 4: case 2000: case 123: case 124: case 131: case 133:
+    case 1001: case 1005: case 1013: case 2022:
+        break;
+    default:
+        return nullptr;
+    }
+    for (const recipe::Recipe* r : recipe::FindByResult(itemId)) {
+        if (r && r->kind != recipe::Kind::Smelting && r->resultCount > 0) return r;
+    }
+    return nullptr;
+}
+
+static long long P1ItemScore(const Pet& mp, int id) {
+    long long sc = (long long)CountPetItem(mp, id) * 1000000LL + (long long)chest::CountItem(id) * 100000LL;
+    static const int kPref[] = { 4, 2000, 129, 3, 2011, 2001, 2002, 89, 75, 2021, 2024, 2026 };
+    for (int i = 0; i < (int)(sizeof(kPref) / sizeof(kPref[0])); ++i) {
+        if (id == kPref[i]) { sc += 90000 - i * 1000; break; }
+    }
+    int blk[2] = { 0, 0 };
+    if (P1GatherBlocksFor(id, blk) > 0) sc += 50000;
+    return sc;
+}
+
+static P1Res P1Ensure(Pet& mp, int itemId, int want, int depth, Phase0SlotState& cs);
+static P1Res P1EnsureFuel(Pet& mp, long long needTicks, int inputItem, int inputCount, int depth, Phase0SlotState& cs);
+
+
+static P1Res P1EnsureIngredient(Pet& mp, const recipe::Ingredient& ing, int needCount, int depth, Phase0SlotState& cs) {
+    for (int id : ing.items) if (CountPetItem(mp, id) >= needCount) return P1Res::Done;
+    std::vector<std::pair<long long, int>> cand;
+    cand.reserve(ing.items.size());
+    for (int id : ing.items) cand.push_back({ P1ItemScore(mp, id), id });
+    std::sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    int tried = 0;
+    for (const auto& kv : cand) {
+        if (tried++ >= 4) break;
+        P1Res r = P1Ensure(mp, kv.second, needCount, depth + 1, cs);
+        if (r == P1Res::Done) return P1Res::Done;
+        if (r == P1Res::Busy) return P1Res::Busy;
+    }
+    return P1Res::Fail;
+}
+
+
+static long long P1BagFuelTicks(const Pet& mp, int excludeItem, int excludeCount) {
+    long long best = 0;
+    for (int k = 0; k < 36; ++k) {
+        const ItemStack& s = mp.inv.slots[k];
+        if (s.isEmpty() || !furnace::IsFuelId(s.item)) continue;
+        const int id = s.item;
+        long long total = 0;
+        int rem = (id == excludeItem) ? excludeCount : 0;
+        for (int j = 0; j < 36; ++j) {
+            const ItemStack& t = mp.inv.slots[j];
+            if (t.isEmpty() || t.item != id) continue;
+            int cnt = t.count;
+            if (rem > 0) {
+                const int use = std::min(cnt, rem);
+                cnt -= use;
+                rem -= use;
+            }
+            if (cnt > 0) total += (long long)cnt * furnace::BurnDuration(t);
+        }
+        if (total > best) best = total;
+    }
+    return best;
+}
+
+static P1Res P1EnsureFuel(Pet& mp, long long needTicks, int inputItem, int inputCount, int depth, Phase0SlotState& cs) {
+    auto ok = [&]() { return P1BagFuelTicks(mp, inputItem, inputCount) >= needTicks; };
+    if (ok()) return P1Res::Done;
+    
+    if (inputItem == 129) {
+        const int units = (int)((needTicks + 299) / 300);
+        P1Res r = P1Ensure(mp, 129, inputCount + units, depth + 1, cs);
+        if (r == P1Res::Busy) return P1Res::Busy;
+        return ok() ? P1Res::Done : P1Res::Fail;
+    }
+    
+    if (chest::CountItem(2001) > 0 || P1WorldHasBlock(52)) {
+        const int units = (int)((needTicks + 1599) / 1600);
+        P1Res r = P1Ensure(mp, 2001, units, depth + 1, cs);
+        if (r == P1Res::Busy) return P1Res::Busy;
+    }
+    if (ok()) return P1Res::Done;
+    
+    {
+        const int units = (int)((needTicks + 299) / 300);
+        const int target = units + (inputItem == 4 ? inputCount : 0);
+        P1Res r = P1Ensure(mp, 4, target, depth + 1, cs);
+        if (r == P1Res::Busy) return P1Res::Busy;
+    }
+    if (ok()) return P1Res::Done;
+    {
+        const int units = (int)((needTicks + 299) / 300);
+        const int target = units + (inputItem == 129 ? inputCount : 0);
+        P1Res r = P1Ensure(mp, 129, target, depth + 1, cs);
+        if (r == P1Res::Busy) return P1Res::Busy;
+    }
+    if (ok()) return P1Res::Done;
+    {
+        const int units = (int)((needTicks + 99) / 100);
+        const int target = units + (inputItem == 2000 ? inputCount : 0);
+        P1Res r = P1Ensure(mp, 2000, target, depth + 1, cs);
+        if (r == P1Res::Busy) return P1Res::Busy;
+    }
+    return ok() ? P1Res::Done : P1Res::Fail;
+}
+
+
+
+static bool P1DispatchChestTake(Pet& mp, Phase0SlotState& cs, int itemId, int count, unsigned long long now) {
+    if (count <= 0 || itemId < 0) return false;
+    if (now < cs.nextChestTryT) return false;
+    if (chest::CountItem(itemId) <= 0) return false;
+    if (!g_cur || g_cur != &mp) return false;
+    const std::wstring arg = std::to_wstring(itemId) + L" " + std::to_wstring(count);
+    if (!SkillDispatch("chest_take", arg.c_str())) return false;
+    cs.chestPending = true;
+    cs.chestItem = itemId;
+    cs.chestHaveBefore = CountPetItem(mp, itemId);
+    cs.chestJustTook = 0;
+    Glog("[p1] pet%d chest_take dispatch item=%d x%d (walk/open/take)\n", mp.id, itemId, count);
+    return true;
+}
+
+
+static P1Res P1Ensure(Pet& mp, int itemId, int want, int depth, Phase0SlotState& cs) {
+    if (want <= 0) return P1Res::Done;
+    if (depth > 8) return P1Res::Fail;
+    int have = CountPetItem(mp, itemId);
+    if (have >= want) return P1Res::Done;
+    const unsigned long long now = GetTickCount64();
+
+    
+    if (now >= cs.nextChestTryT && chest::CountItem(itemId) > 0) {
+        const int take = std::min(want - have, chest::CountItem(itemId));
+        if (take > 0 && P1DispatchChestTake(mp, cs, itemId, take, now)) return P1Res::Busy;
+    }
+
+    
+    const recipe::Recipe* cr = P1FindCraftRecipe(itemId);
+    if (cr) {
+        const int times = (want - have + cr->resultCount - 1) / cr->resultCount;
+        if (!cr->fits2x2()) {
+            
+            int wc = 0, wr = 0, wd = 0;
+            if (!P1FindBlock(mp, 123, false, nullptr, &wc, &wr, &wd)) {
+                P1Res tab = P1Ensure(mp, 123, 1, depth + 1, cs);
+                if (tab != P1Res::Done) return tab;
+                if (P1StartAction(mp, 1, 123, 1, 1, false, 1.8f, L"先放张工作台，做东西方便多啦！")) {   
+                    Glog("[p1] pet%d crafted & placing crafting_table\n", mp.id);
+                    return P1Res::Busy;
+                }
+                return P1Res::Fail;
+            }
+        }
+        struct Req { const recipe::Ingredient* ing; int qty; };
+        std::vector<Req> reqs;
+        auto addReq = [&](const recipe::Ingredient& ing) {
+            if (ing.isEmpty()) return;
+            const int q = times;
+            for (Req& rq : reqs) if (rq.ing->sameAs(ing)) { rq.qty += q; return; }
+            reqs.push_back({ &ing, q });
+        };
+        if (cr->kind == recipe::Kind::Shaped) {
+            for (const recipe::Ingredient& ing : cr->grid) addReq(ing);
+        } else {
+            for (const recipe::Ingredient& ing : cr->ingredients) addReq(ing);
+        }
+        if (reqs.empty()) return P1Res::Fail;
+        
+        for (int pass = 0; pass < 6; ++pass) {
+            bool lacking = false;
+            for (const Req& q : reqs) {
+                bool has = false;
+                for (int id : q.ing->items) if (CountPetItem(mp, id) >= q.qty) { has = true; break; }
+                if (has) continue;
+                P1Res rr = P1EnsureIngredient(mp, *q.ing, q.qty, depth, cs);
+                if (rr != P1Res::Done) return rr == P1Res::Fail ? P1Res::Fail : P1Res::Busy;
+                lacking = true;
+                break;
+            }
+            if (!lacking) break;
+        }
+        for (const Req& q : reqs) {
+            bool has = false;
+            for (int id : q.ing->items) if (CountPetItem(mp, id) >= q.qty) { has = true; break; }
+            if (!has) return P1Res::Fail;
+        }
+        
+        
+        if (now < cs.nextCraftTryT) return P1Res::Fail;   
+        if (P1StartAction(mp, 0, itemId, want - have, times, cr->fits2x2(), 2.0f, L"")) {
+            cs.craftPending = true;
+            cs.craftItem = itemId;
+            cs.craftHaveBefore = have;
+            return P1Res::Busy;
+        }
+        Glog("[p1] pet%d craft action unavailable item=%d want=%d have=%d\n", mp.id, itemId, want, have);
+        return P1Res::Fail;
+    }
+
+    
+    int gblocks[2] = { 0, 0 };
+    if (P1GatherBlocksFor(itemId, gblocks) > 0) {
+        int bc = 0, br = 0, bd = 0, bid = 0;
+        if (P1FindNearestBlock(mp, gblocks, 2, false, &cs, &bc, &br, &bd, &bid)) {
+            const mc::BlockProps* bp = mc::BlockById(bid);
+            if (bp && bp->requiresCorrectTool) {
+                const int tier = P1BestPickaxeTier(mp);
+                if (tier < (int)bp->toolTierReq || tier < 0) {
+                    const int reqTier = (int)bp->toolTierReq;
+                    const int needPick = reqTier >= 2 ? 1013 : (reqTier == 1 ? 1005 : 1001);
+                    if (tier < reqTier || tier < 0) {
+                        P1Res pr = P1Ensure(mp, needPick, 1, depth + 1, cs);
+                        if (pr != P1Res::Done) return pr;
+                        return P1Res::Busy;   
+                    }
+                }
+            }
+            const int tool = P1BestToolForBlock(mp, bid);
+            if (tool > 0) {
+                const int slot = PetSurvivalPickItem(tool);
+                if (slot >= 0) { mp.hotbarSel = slot; g_hotbarSel = slot; }
+            }
+            const std::wstring arg = std::to_wstring(bc) + L"," + std::to_wstring(br) + L"," + std::to_wstring(bd);
+            if (SkillDispatch("dig", arg.c_str())) {
+                cs.digPending = true; cs.digCol = bc; cs.digRow = br; cs.digDeep = bd; cs.digBlock = bid;
+                Glog("[p1] pet%d dig block=%d col=%d row=%d deep=%d tool=%d\n", mp.id, bid, bc, br, bd, tool);
+                return P1Res::Busy;
+            }
+            return P1Res::Fail;
+        }
+    }
+
+    
+    if (now < cs.nextSmeltTryT) return P1Res::Busy;   
+    const recipe::Recipe* sr = nullptr;
+    int inItem = 0;
+    long long bestScore = -1;
+    for (const recipe::Recipe& r : recipe::All()) {
+        if (r.kind != recipe::Kind::Smelting || r.resultItem != itemId || r.input.isEmpty()) continue;
+        for (int id : r.input.items) {
+            const long long sc = P1ItemScore(mp, id);
+            if (sc > bestScore) { bestScore = sc; sr = &r; inItem = id; }
+        }
+    }
+    if (!sr || inItem <= 0) return P1Res::Fail;
+    const int need = want - have;
+    P1Res ir = P1Ensure(mp, inItem, need, depth + 1, cs);
+    if (ir != P1Res::Done) return ir;
+    int fc = 0, fr = 0, fd = 0;
+    if (!P1FindBlock(mp, 124, false, nullptr, &fc, &fr, &fd)) {
+        P1Res furn = P1Ensure(mp, 124, 1, depth + 1, cs);
+        if (furn != P1Res::Done) return furn;
+        if (P1StartAction(mp, 1, 124, 1, 1, false, 1.8f, L"造好熔炉并放好啦，可以烧东西啦！")) {
+            Glog("[p1] pet%d crafted & placing furnace\n", mp.id);
+            return P1Res::Busy;
+        }
+        return P1Res::Fail;
+    }
+    
+    const long long cookTicks = (long long)furnace::TotalCookTime(MakeItemStack(inItem, 1)) * need;
+    P1Res fuel = P1EnsureFuel(mp, cookTicks, inItem, need, depth + 1, cs);
+    if (fuel != P1Res::Done) return fuel;
+    if (g_p1SmeltPetId != 0 && !g_aiSmelt.active) {
+        
+        Pet* op = FindPetById(g_p1SmeltPetId);
+        if (!op || !op->alive || op->surv.dead || !op->brain.busy()) g_p1SmeltPetId = 0;
+    }
+    if (g_aiSmelt.active || g_p1SmeltPetId != 0) return P1Res::Busy;   
+    const std::wstring arg = std::to_wstring(inItem) + L" " + std::to_wstring(need);
+    if (!SkillDispatch("smelt", arg.c_str())) {
+        cs.nextSmeltTryT = GetTickCount64() + 5000;
+        return P1Res::Fail;
+    }
+    g_p1SmeltPetId = mp.id;
+    cs.smeltPending = true;
+    cs.smeltResultItem = itemId;
+    cs.smeltWant = need;
+    cs.smeltHaveBefore = CountPetItem(mp, itemId);
+    Glog("[p1] pet%d smelt dispatch %d x%d -> %d (bagFuelTicks=%lld)\n", mp.id, inItem, need, itemId,
+         P1BagFuelTicks(mp, inItem, need));
+    return P1Res::Busy;
+}
+
+
+static void Phase1ProductionTick20(int pi, Pet& mp) {
+    if (pi < 0 || pi >= PET_MAX) return;
+    if (!mp.alive || mp.gameMode != GameMode::Survival || mp.surv.dead) return;
+    if (mp.userManual || mp.grabbing || mp.pendDown || mp.invOpen || mp.p.sleeping || mp.surv.eating) return;
+    if (!AutoBrainMode(mp.id) || mp.brain.busy()) return;
+    Phase0SlotState& cs = g_p0State[pi];
+    if (g_p1SmeltPetId != 0 && !g_aiSmelt.active) {
+        
+        Pet* op = FindPetById(g_p1SmeltPetId);
+        if (!op || !op->alive || op->surv.dead || !op->brain.busy()) g_p1SmeltPetId = 0;
+    }
+
+    
+    if (!P1WorldHasBlock(123)) {
+        P1Res r = P1Ensure(mp, 123, 1, 0, cs);
+        if (r == P1Res::Busy) return;
+        if (r == P1Res::Done && CountPetItem(mp, 123) > 0) {
+            P1StartAction(mp, 1, 123, 1, 1, false, 1.8f, L"先放张工作台，做东西方便多啦！");
+            return;
+        }
+    }
+
+    
+    const int bestTier = P1BestPickaxeTier(mp);
+    if (bestTier >= 0 && bestTier < 1) {
+        P1Res r = P1Ensure(mp, 1005, 1, 0, cs);
+        if (r == P1Res::Busy) return;
+        if (r == P1Res::Done) {
+            if (P1BestPickaxeTier(mp) >= 1) {
+                BrainSay(L"用工作台做了把石镐！", 2.5f);
+                Glog("[p1] pet%d upgraded pickaxe to stone\n", mp.id);
+            }
+            return;
+        }
+        
+    }
+
+    
+    if (!P1WorldHasBlock(124)) {
+        P1Res r = P1Ensure(mp, 124, 1, 0, cs);
+        if (r == P1Res::Busy) return;
+        if (r == P1Res::Done && CountPetItem(mp, 124) > 0) {
+            P1StartAction(mp, 1, 124, 1, 1, false, 1.8f, L"造好熔炉并放好啦，可以烧东西啦！");
+            return;
+        }
+    }
+
+    
+    static const int kCookPairs[][2] = { { 2024, 2025 }, { 2026, 2027 }, { 2028, 2029 } };
+    for (const auto& pr : kCookPairs) {
+        const int raw = pr[0], cooked = pr[1];
+        if (CountPetItem(mp, raw) + chest::CountItem(raw) <= 0) continue;
+        if (CountPetItem(mp, cooked) >= 4) continue;
+        P1Res r = P1Ensure(mp, cooked, CountPetItem(mp, cooked) + 1, 0, cs);
+        if (r == P1Res::Busy || r == P1Res::Done) return;
+    }
+
+    
+    if (CountPetItem(mp, 2002) <= 0 && chest::CountItem(2002) <= 0) {
+        const bool hasLog = CountPetItem(mp, 129) + chest::CountItem(129) > 0 || P1WorldHasBlock(129);
+        if (hasLog) {
+            P1Res r = P1Ensure(mp, 2002, 1, 0, cs);
+            if (r == P1Res::Busy) return;
+        }
+    }
+
+    
+    if (CountPetItem(mp, 133) <= 0) {
+        P1Res r = P1Ensure(mp, 133, 1, 0, cs);
+        if (r == P1Res::Busy) return;
+        if (r == P1Res::Done && CountPetItem(mp, 133) > 0) {
+            BrainSay(L"做了几根火把！", 2.5f);
+            P1StartAction(mp, 1, 133, 1, 1, false, 1.8f, L"插根火把，亮堂多啦！");
+            return;
+        }
+    }
+
+    
+    if (bestTier == 1) {
+        const bool ironAvail = CountPetItem(mp, 2003) + CountPetItem(mp, 2011) + chest::CountItem(2003) + chest::CountItem(2011) > 0 ||
+                               P1WorldHasBlock(53);
+        if (!ironAvail) return;
+        P1Res r = P1Ensure(mp, 1013, 1, 0, cs);
+        if (r == P1Res::Busy) return;
+        if (r == P1Res::Done && P1BestPickaxeTier(mp) >= 2) {
+            BrainSay(L"用工作台做了把铁镐！", 2.5f);
+            Glog("[p1] pet%d upgraded pickaxe to iron\n", mp.id);
+        }
+        return;
+    }
+}
+
+
+
+static bool Phase0PickupTick20(Pet& mp, Phase0SlotState& cs, unsigned long long now) {
+    const float bs = BLOCK_PX * g_scale;
+    if (bs < 1.0f) return false;
+    float tx = 0.0f;
+    int band = 0, item = -1, cnt = 0;
+    if (!ItemEntsFindNearestPickup(mp, 24.0f, &tx, &band, &item, &cnt)) {
+        cs.pickupAttempts = 0;
+        cs.pickupLastPx = -1e9f;
+        return false;
+    }
+    if (now < cs.pickupCooldownUntil) return false;
+    if (std::fabs(tx - cs.pickupLastPx) > 0.6f * bs) {
+        cs.pickupAttempts = 0;
+        cs.pickupLastPx = tx;
+    }
+    if (cs.pickupAttempts >= 2) {
+        cs.pickupCooldownUntil = now + 8000;
+        cs.pickupAttempts = 0;
+        Glog("[pickup] pet%d drop item=%d at px=%.0f unreachable, cool down 8s\n", mp.id, item, (double)tx);
+        return false;
+    }
+    if (tx < 20.0f) tx = 20.0f;
+    if (g_workRC.right > g_workRC.left + 40 && tx > (float)g_workRC.right - 20.0f)
+        tx = (float)g_workRC.right - 20.0f;
+    const int arg = (int)std::lround(tx);
+    const std::wstring s = std::to_wstring(arg) + (band ? L",back" : L",front");
+    if (!SkillDispatch("walk", s.c_str())) return false;
+    ++cs.pickupAttempts;
+    Glog("[pickup] pet%d go drop item=%d x%d at px=%d band=%d (try %d)\n",
+         mp.id, item, cnt, arg, band, cs.pickupAttempts);
+    return true;
+}
+
+static void Phase0SurvivalTick20(int pi, Pet& mp) {
+    if (pi < 0 || pi >= PET_MAX) return;
+    if (!mp.alive || mp.gameMode != GameMode::Survival) return;   
+    if (mp.surv.dead || mp.userManual || mp.grabbing || mp.pendDown || mp.invOpen) return;
+    if (!AutoBrainMode(mp.id)) return;
+    Phase0SlotState& cs = g_p0State[pi];
+    const unsigned long long now = GetTickCount64();
+    const std::wstring nm = mp.name.empty() ? L"Steve" : mp.name;
+
+    
+    int hType = -1;
+    float hDx = 0.0f;
+    if (Phase0NearestHostile(mp.p.x, mp.p.y, BLOCK_PX * g_scale, &hType, &hDx)) {
+        const char* curGoal = mp.brain.curName();
+        if (curGoal && std::string(curGoal) == "flee") return;
+        if (mp.surv.eating) survival::StopEating(mp);
+        mp.brain.clear();   
+        SkillDispatch("flee", L"");
+        return;
+    }
+    if (mp.p.sleeping || mp.surv.eating) return;   
+    if (mp.brain.busy()) return;                   
+
+    
+    if (cs.digPending) {
+        if (AiBlockAt(cs.digCol, cs.digRow, cs.digDeep) == cs.digBlock) {
+            P1AddBad(cs, cs.digCol, cs.digRow, cs.digDeep, now + 15000);
+            Glog("[p1] pet%d dig failed block=%d (%d,%d,%d), blacklist 15s\n", mp.id,
+                 cs.digBlock, cs.digCol, cs.digRow, cs.digDeep);
+        }
+        cs.digPending = false;
+    }
+    if (g_p1SmeltPetId == mp.id && !g_aiSmelt.active) {
+        if (cs.smeltPending) {
+            const int nowHave = CountPetItem(mp, cs.smeltResultItem);
+            if (nowHave <= cs.smeltHaveBefore) {
+                cs.nextSmeltTryT = now + 5000;   
+                Glog("[p1] pet%d smelt no result item=%d -> backoff 5s\n", mp.id, cs.smeltResultItem);
+            }
+            cs.smeltPending = false;
+        }
+        g_p1SmeltPetId = 0;
+    }
+    
+    if (cs.chestPending) {
+        cs.chestPending = false;
+        const int nowHave = CountPetItem(mp, cs.chestItem);
+        if (nowHave > cs.chestHaveBefore) {
+            cs.chestJustTook = cs.chestItem;
+        } else {
+            cs.nextChestTryT = now + 6000;
+            Glog("[p1] pet%d chest_take no gain item=%d -> backoff 6s\n", mp.id, cs.chestItem);
+        }
+    }
+    if (cs.craftPending) {
+        cs.craftPending = false;
+        if (CountPetItem(mp, cs.craftItem) <= cs.craftHaveBefore) {
+            cs.nextCraftTryT = now + 5000;
+            Glog("[p1] pet%d craft no gain item=%d -> backoff 5s\n", mp.id, cs.craftItem);
+        }
+    }
+
+    
+    if (cs.needKind == 1 && mp.surv.food > 14) Phase0NeedDone(pi, 1);
+    if (cs.needKind == 2 && mp.surv.sleepiness < survival::kSleepThreshold) Phase0NeedDone(pi, 2);
+
+    
+    if (mp.surv.food <= 14) {
+        static const int kFoods[] = { 2025, 2027, 2029, 2022, 2023, 2036, 2024, 2026, 2037 };
+        if (now >= cs.nextEatTryT) {
+            cs.nextEatTryT = now + 600;
+            int gotId = -1;
+            for (int foodId : kFoods) {
+                if (chest::CountItem(foodId) <= 0) continue;
+                if (P1DispatchChestTake(mp, cs, foodId, 1, now)) return;   
+            }
+            if (gotId < 0 && CountPetItem(mp, 2022) > 0) gotId = 2022;   
+            if (gotId < 0) {
+                P1Res br = P1Ensure(mp, 2022, 1, 0, cs);   
+                if (br == P1Res::Busy) return;
+                if (CountPetItem(mp, 2022) > 0) gotId = 2022;
+            }
+            if (gotId >= 0) {
+                const int r = StartAiEat(mp, gotId);
+                if (r == 1) {
+                    Phase0NeedDone(pi, 1);
+                    cs.nextEatNeedT = 0;
+                    Glog("[phase0] pet%d ate item=%d (source=storage/real craft)\n", mp.id, gotId);
+                    return;
+                }
+            }
+        }
+        if (now >= cs.nextEatNeedT) {
+            cs.nextEatNeedT = now + kP0NeedCooldownMs;
+            cs.needKind = 1;
+            if (!Phase0AskCreative(pi, mp, 1, 2022, L"我饿了，能给我点面包吗？")) {
+                camp::SetNeed(pi, nm + L"：饿了，箱子里没有能吃的（玩家模式放箱子并放入食物）");
+                BrainSay(L"饿了！箱子里没吃的，能放点食物吗？", 3.0f);
+                Glog("[phase0] pet%d hungry need food\n", mp.id);
+            }
+        }
+    }
+
+    
+    if (mp.surv.sleepiness >= survival::kSleepThreshold) {
+        int hc = 0, hr = 0, hd = 0;
+        if (BedFindAt(&hc, &hr, &hd)) {
+            Phase0NeedDone(pi, 2);
+            cs.nextSleepNeedT = 0;
+            Glog("[phase0] pet%d sleepy=%.0f -> sleep at bed (%d,%d,band=%d)\n", mp.id,
+                 (double)mp.surv.sleepiness, hc, hr, hd);
+            SkillDispatch("sleep", L"");
+            return;
+        }
+        if (now >= cs.nextSleepTryT) {
+            cs.nextSleepTryT = now + 1200;
+            if (InvCountItem(mp, 131) > 0) {
+                Phase0NeedDone(pi, 2);
+                cs.nextSleepNeedT = 0;
+                if (cs.chestJustTook == 131) {
+                    cs.chestJustTook = 0;
+                    BrainSay(L"从箱子拿到床啦，睡觉～", 2.5f);
+                }
+                Glog("[phase0] pet%d sleepy=%.0f -> place own bed and sleep\n", mp.id, (double)mp.surv.sleepiness);
+                SkillDispatch("sleep", L"");
+                return;
+            }
+            if (chest::CountItem(131) > 0 && P1DispatchChestTake(mp, cs, 131, 1, now)) {
+                Glog("[phase0] pet%d going to chest for bed (walk/open/take)\n", mp.id);
+                return;
+            }
+            P1Res br = P1Ensure(mp, 131, 1, 0, cs);
+            if (br == P1Res::Busy) return;
+            if (br == P1Res::Done && InvCountItem(mp, 131) > 0) {
+                Phase0NeedDone(pi, 2);
+                cs.nextSleepNeedT = 0;
+                BrainSay(L"用工作台做了张床，睡觉啦～", 2.5f);
+                Glog("[p1] pet%d crafted bed via real workbench -> sleep\n", mp.id);
+                SkillDispatch("sleep", L"");
+                return;
+            }
+            if (br == P1Res::Fail && now >= cs.nextSleepNeedT) {
+                cs.nextSleepNeedT = now + kP0NeedCooldownMs;
+                cs.needKind = 2;
+                if (!Phase0AskCreative(pi, mp, 2, 131, L"好困…能给我张红色床吗？")) {
+                    camp::SetNeed(pi, nm + L"：困了，做床还缺 红色羊毛或木板（需工作台）");
+                    BrainSay(L"好困…材料不够做床，能给我点红色羊毛吗？", 3.0f);
+                    Glog("[phase0] pet%d sleepy need bed (real craft unavailable)\n", mp.id);
+                }
+            }
+        }
+    }
+
+    
+    if (mp.surv.food > 14 && mp.surv.sleepiness < survival::kSleepThreshold &&
+        Phase0PickupTick20(mp, cs, now)) {
+        return;
+    }
+
+    
+    if (!Phase0HasPickaxe(mp)) {
+        if (now >= cs.nextToolTryT) {
+            cs.nextToolTryT = now + 1500;
+            const int target = (CountPetItem(mp, 3) + chest::CountItem(3) >= 3) ? 1005 : 1001;
+            P1Res tr = P1Ensure(mp, target, 1, 0, cs);
+            if (tr == P1Res::Fail && target == 1005) tr = P1Ensure(mp, 1001, 1, 0, cs);
+            if (tr == P1Res::Busy) return;
+            if (tr == P1Res::Done) {
+                int bestItem = 0;
+                P1BestPickaxeTier(mp, &bestItem);
+                Phase0NeedDone(pi, 3);
+                cs.nextToolNeedT = 0;
+                if (bestItem > 0) BrainSay(L"现在有" + std::wstring(camp::ItemZh(bestItem)) + L"啦！", 2.5f);
+                Glog("[p1] pet%d obtained pickaxe=%d (real craft/storage)\n", mp.id, bestItem);
+                return;
+            }
+            
+            const bool campNonEmpty = !chest::IsEmptyAll();
+            const bool hasCreative = Phase0FindCreativeGiver(mp) > 0;
+            if (now >= cs.nextToolNeedT && (campNonEmpty || hasCreative)) {
+                cs.nextToolNeedT = now + kP0NeedCooldownMs;
+                cs.needKind = 3;
+                if (!Phase0AskCreative(pi, mp, 3, 1005, L"我没有镐，能给我把石镐吗？")) {
+                    camp::SetNeed(pi, nm + L"：没有镐，做镐还缺 原木或圆石");
+                    BrainSay(L"缺原木或圆石，还做不了镐…", 3.0f);
+                    Glog("[phase0] pet%d need pickaxe (real craft unavailable)\n", mp.id);
+                }
+            }
+        }
+        return;
+    } else if (cs.needKind == 3) {
+        Phase0NeedDone(pi, 3);
+    }
+
+    
+    Phase1ProductionTick20(pi, mp);
+}
+
+
+
+
+
+static void Phase0CreativeTick20(int pi, Pet& mp) {
+    if (pi < 0 || pi >= PET_MAX) return;
+    if (!mp.alive || mp.gameMode != GameMode::Creative) return;
+    if (mp.surv.dead || mp.userManual || mp.grabbing || mp.pendDown || mp.invOpen || mp.p.sleeping) return;
+    if (!AutoBrainMode(mp.id)) return;
+    if (mp.brain.busy()) return;
+    const unsigned long long now = GetTickCount64();
+
+    auto validNeed = [](const Pet& t, int kind) -> bool {
+        if (!t.alive || t.gameMode != GameMode::Survival || t.surv.dead) return false;
+        if (t.p.sleeping || t.p.grabbed || t.userManual || t.invOpen) return false;
+        if (kind == 1) return t.surv.food <= 14;
+        if (kind == 2) return t.surv.sleepiness >= survival::kSleepThreshold;
+        if (kind == 3) return !Phase0HasPickaxe(t);
+        return false;
+    };
+    auto give = [&](int targetSlot, int targetId, int itemId, bool proactive) -> bool {
+        std::wstring itemZh = camp::ItemZh(itemId);
+        std::wstring say = L"@" + std::to_wstring(targetId) + L" ";
+        if (proactive) say += L"看你缺" + itemZh + L"，给你一个！";
+        else say += L"给，接着" + itemZh + L"！";
+        BrainSay(say, 2.5f);
+        std::wstring arg = std::to_wstring(itemId) + L"," + std::to_wstring(targetId);
+        if (!SkillDispatch("give_item", arg.c_str())) return false;
+        g_p0GiveReserveT[targetSlot] = now + kP0GiveReserveMs;
+        if (g_p0Req[targetSlot].active && g_p0Req[targetSlot].requesterId == targetId)
+            Phase0ClearReq(targetSlot);   
+        Glog("[phase0] pet%d (creative) give item=%d -> pet%d proactive=%d\n",
+             mp.id, itemId, targetId, proactive ? 1 : 0);
+        return true;
+    };
+
+    
+    for (int ti = 0; ti < PET_MAX; ++ti) {
+        Phase0HelpReq& r = g_p0Req[ti];
+        if (!r.active) continue;
+        if (now >= r.expireT) { r = Phase0HelpReq{}; continue; }
+        if (r.giverId != mp.id) continue;
+        Pet& t = g_pets[ti];
+        if (t.id != r.requesterId || !validNeed(t, r.needKind)) { r = Phase0HelpReq{}; continue; }
+        if (give(ti, t.id, r.itemId, false)) return;
+    }
+
+    
+    if (!chest::IsEmptyAll()) return;
+    for (int ti = 0; ti < PET_MAX; ++ti) {
+        Pet& t = g_pets[ti];
+        if (&t == &mp || !t.alive || t.gameMode != GameMode::Survival || t.surv.dead) continue;
+        if (t.p.sleeping || t.p.grabbed || t.userManual || t.invOpen) continue;
+        if (g_p0Req[ti].active) continue;
+        if (now < g_p0GiveReserveT[ti]) continue;
+        int itemId = 0;
+        if (t.surv.food <= 14 && !t.surv.eating && !Phase0HasEdibleInBag(t)) {
+            itemId = 2022;   
+        } else if (t.surv.sleepiness >= survival::kSleepThreshold && InvCountItem(t, 131) <= 0) {
+            int hc = 0, hr = 0, hd = 0;
+            if (!BedFindAt(&hc, &hr, &hd)) itemId = 131;   
+        } else if (!Phase0HasPickaxe(t)) {
+            itemId = 1005;   
+        }
+        if (itemId <= 0) continue;
+        if (give(ti, t.id, itemId, true)) return;
+    }
+}
+
+
 PetCaps g_caps = {
     &AiBlockAt, &CanPlaceAt, &AiPlaceAt, &AiBreakAt, &AiPetCol, &PickPlaceableSlot,
     &FindDeskIconByLabel, &DeskIconListUtf8,
@@ -7730,6 +9665,25 @@ static void SyncHeldPoseFlags() {
         pl.holdingBow = ctrl && (hi >= Renderer::ITEM_BASE && hk == 44 && g_bowCharge >= 0.0f);
         pl.holdingTrident = ctrl && (hi >= Renderer::ITEM_BASE && hk == 43 && g_trCharge >= 0.0f);
         pl.usingItem = ctrl && (g_bowCharge >= 0.0f || g_trCharge >= 0.0f || pt.surv.eating);
+    }
+}
+
+
+
+static bool g_mcPresent[PET_MAX] = {};
+static std::wstring g_mcPresentName[PET_MAX];
+static void SyncMcChatPresence() {
+    for (int pi = 0; pi < PET_MAX; ++pi) {
+        Pet& pt = g_pets[pi];
+        const bool present = pt.alive && g_running;
+        if (present) {
+            const std::wstring nm = pt.name.empty() ? L"Steve" : pt.name;
+            if (!g_mcPresent[pi]) mcchat::PushJoin(nm);
+            g_mcPresentName[pi] = nm;
+        } else if (g_mcPresent[pi]) {
+            mcchat::PushLeave(g_mcPresentName[pi], false);
+        }
+        g_mcPresent[pi] = present;
     }
 }
 
@@ -8002,7 +9956,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     falling::SetBreakCallback([](int c, int r, bool bg) -> bool { return BreakBlockAt(c, r, bg); });
     
     if (g_saveSessionOn && g_mcReady) LoadSessionSnapshot();
-    furnace::EnsureAll();   
+    furnace::EnsureAll();
+    chest::EnsureAll();   
+    
+    if (!g_r.AsciiBits().empty()) mcchat::SetAsciiFont(g_r.AsciiBits(), g_r.AsciiW());
+    mcchat::Toggle(g_mcChatOn);
 
     
     using clk = std::chrono::steady_clock;
@@ -8102,6 +10060,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
         g_cur = &g_pets[0];   
         
+        {
+            static bool mcAsciiSynced = false;
+            if (!mcAsciiSynced && !g_loadingMc && !g_r.AsciiBits().empty()) {
+                mcchat::SetAsciiFont(g_r.AsciiBits(), g_r.AsciiW());
+                mcAsciiSynced = true;
+            }
+            SyncMcChatPresence();
+            mcchat::Tick(dt);
+        }
+        
         
         {
             static ULONGLONG dispPollLast = 0, guardLast = 0, dispPendingSince = 0;
@@ -8138,8 +10106,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
 
         
-        if (InterlockedExchange(&g_conClearFg, 0)) { g_world.clear(); furnace::ClearBand(0); falling::ResetAll(); MarkLightDirty(); }
-        if (InterlockedExchange(&g_conClearBg, 0)) { g_worldBg.clear(); furnace::ClearBand(1); falling::ResetAll(); MarkLightDirty(); }
+        if (InterlockedExchange(&g_conClearFg, 0)) { g_world.clear(); furnace::ClearBand(0); chest::ClearBand(0); falling::ResetAll(); MarkLightDirty(); }
+        if (InterlockedExchange(&g_conClearBg, 0)) { g_worldBg.clear(); furnace::ClearBand(1); chest::ClearBand(1); falling::ResetAll(); MarkLightDirty(); }
         ProcessConDebugReqs();   
         
         
@@ -8271,7 +10239,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             bool onHitbox = ep.x > g_p.x - 0.3f * bE && ep.x < g_p.x + 0.3f * bE &&
                             ep.y > g_p.y - hE     && ep.y < g_p.y;
             bool eNow = (GetAsyncKeyState('E') & 0x8000) != 0;
-            if (eNow && !ePrev && onHitbox) {
+            if (eNow && !ePrev && onHitbox && !g_userMode) {
                 if (g_invOpen) PetCloseInventory(*g_cur);   
                 else { survival::StopEating(*g_cur); menu::OpenInventory(*g_cur); }   
             }
@@ -8481,21 +10449,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                         
                         
                         bool containerUsed = false;
-                        if (vp.hit && !bedUsed && (held < 0 || IsItem(held)) && !(held >= 0 && IsEgg(held))) {
+                        if (vp.hit && !bedUsed && !g_p.manualIn.sneak) {
                             int tb = vp.ground ? (g_p.z >= 1.0f ? 1 : 0) : (vp.isBg ? 1 : 0);
                             int tr2 = vp.ground ? 0 : vp.row;
                             auto& bm = tb ? g_worldBg : g_world;
                             auto itb = bm.find(CellKey(vp.col, tr2));
                             int tid2 = (itb != bm.end()) ? itb->second : -1;
-                            if (tid2 == 123 || tid2 == 124) {
+                            if (tid2 == 123 || tid2 == 124 || tid2 == chest::kChestBlock) {
                                 containerUsed = true;
                                 bool opened = false;
                                 if (tid2 == 123) opened = menu::OpenCraftingTable(*g_cur);
-                                else opened = menu::OpenFurnace(*g_cur, tb, vp.col, tr2);
+                                else if (tid2 == 124) opened = menu::OpenFurnace(*g_cur, tb, vp.col, tr2);
+                                else opened = menu::OpenChest(*g_cur, tb, vp.col, tr2);
                                 if (opened) {
                                     g_p.Swing();
                                     Glog("[use] open %s cell=(%d,%d) %s\n",
-                                         tid2 == 123 ? "crafting_table" : "furnace",
+                                         tid2 == 123 ? "crafting_table" :
+                                         tid2 == 124 ? "furnace" : "chest",
                                          vp.col, tr2, tb ? "bg" : "fg");
                                 }
                                 g_bedUseLatch = true;   
@@ -8737,7 +10707,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                         }
                     } else {
                         g_p.AimAt(hx, hy, adz);   
-                        if (g_cur->gameMode == GameMode::Survival)
+                        if (g_cur->gameMode == GameMode::Survival && !g_cur->mining.ai)
                             mining::ResetMining(*g_cur);   
                     }
                 }
@@ -8745,7 +10715,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 mineAcc = 0.0f;
                 if (!lbtn || g_invOpen) {
                     g_mining = false;
-                    if (g_cur->gameMode == GameMode::Survival) mining::ResetMining(*g_cur);
+                    
+                    if (g_cur->gameMode == GameMode::Survival && !g_cur->mining.ai)
+                        mining::ResetMining(*g_cur);
                 }
             }
             lbtnPrev = lbtn;
@@ -8760,6 +10732,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             aPrev = a; dPrev = d;
         }
         g_cur = &g_pets[0];   
+        UserPollInput();   
         UpdateParts(dt);   
         
         
@@ -8793,6 +10766,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 pstatLast = pstatNow;
                 std::wstring s = CollectPetStatus();
                 SetWindowTextW(g_pstatHwnd, s.c_str());
+            }
+        }
+        
+        {
+            static DWORD64 campLast = 0;
+            DWORD64 campNow = GetTickCount64();
+            if (g_campHwnd && campNow - campLast >= 500) {
+                campLast = campNow;
+                std::wstring s = chest::Describe() + L"\n" + camp::Describe();
+                SetWindowTextW(g_campHwnd, s.c_str());
             }
         }
 
@@ -9022,9 +11005,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                     if (mp.surv.dead) continue;   
                     AiSurvivalMineTick20(mp);
                     AutoEatTick20(mp);            
+                    Phase0SurvivalTick20(pi, mp); 
                 }
                 
+                for (int pi = 0; pi < PET_MAX; ++pi) {
+                    Pet& cp = g_pets[pi];
+                    if (!cp.alive) continue;
+                    g_cur = &cp;
+                    Phase0CreativeTick20(pi, cp);
+                }
+                g_cur = &g_pets[0];
+                
                 furnace::Tick20();
+                chest::Tick20();
                 
                 falling::Tick20();
                 
@@ -9032,6 +11025,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                     Pet& up = g_pets[pi];
                     if (up.alive && up.invOpen && up.uiKind == 2 &&
                         !furnace::Find(up.uiFurnaceBand, up.uiFurnaceCol, up.uiFurnaceRow)) {
+                        g_cur = &up;
+                        PetCloseInventory(up);
+                    } else if (up.alive && up.invOpen && up.uiKind == 3 &&
+                               !chest::IsChestBlockAt(up.uiChestBand, up.uiChestCol, up.uiChestRow)) {
                         g_cur = &up;
                         PetCloseInventory(up);
                     }
@@ -9208,7 +11205,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT) continue;
                 wchar_t vcls[64]{};   
                 GetClassNameW(h, vcls, 64);
-                if (!wcscmp(vcls, L"PET_VIEW")) continue;
+                if (!wcscmp(vcls, L"PET_VIEW") || !wcscmp(vcls, L"PET_USER")) continue;
                 RECT r{};
                 if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))))
                     GetWindowRect(h, &r);
@@ -9333,6 +11330,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         } else if (!g_p.topLayer) {
             wantBand = 0;                    
         }
+        if (g_userMode) {                    
+            wantBand = 1;
+            onSill = false;
+        }
         if (g_bandSync != wantBand) {
             g_bandSync = wantBand;
             SetWindowPos(hwnd, wantBand ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -9423,6 +11424,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             
             auto pushPart = [&](Renderer& r, int win) {
                 for (const auto& p : g_parts) {
+                    if (p.item > 0) {
+                        
+                        float ly = p.y - g_worldStripTop;
+                        r.PushItemCrumb(p.item, p.x - p.size * 0.5f, ly - p.size,
+                                        p.x + p.size * 0.5f, ly, 0.42f, 1.0f, p.uo, p.vo);
+                        continue;
+                    }
                     if (p.crit) {
                         
                         
@@ -9514,6 +11522,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                 lit != g_lightBg.end() ? lit->second.vc : nullptr);
                     continue;
                 }
+                if (kv.second == chest::kChestBlock) {   
+                    auto lit = g_lightBg.find(kv.first);
+                    g_wr.PushWChest(x0, (float)row, 1.0f, x0 + 1.0f, (float)(row + 1), 2.0f,
+                                    chest::RenderOpen(1, col, row), 1.0f, 1.0f, 1.0f,
+                                    lit != g_lightBg.end() ? lit->second.vc : nullptr);
+                    continue;
+                }
                 auto it = g_lightBg.find(kv.first);
                 if (it != g_lightBg.end()) {
                     bool flit = (kv.second == 124 && furnace::IsLitAt(1, col, row));
@@ -9579,6 +11594,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                     auto lit = g_lightFg.find(kv.first);
                     DrawBedCell(g_wr, x0, col, row, 0.0f, 1.0f, kv.second,
                                 lit != g_lightFg.end() ? lit->second.vc : nullptr);
+                    continue;
+                }
+                if (kv.second == chest::kChestBlock) {   
+                    auto lit = g_lightFg.find(kv.first);
+                    g_wr.PushWChest(x0, (float)row, 0.0f, x0 + 1.0f, (float)(row + 1), 1.0f,
+                                    chest::RenderOpen(0, col, row), 1.0f, 1.0f, 1.0f,
+                                    lit != g_lightFg.end() ? lit->second.vc : nullptr);
                     continue;
                 }
                 auto it = g_lightFg.find(kv.first);
@@ -9706,6 +11728,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 g_wr.PushWBoxFrame(x0, (float)row, (float)outlineLayer, x0 + 1.0f, (float)(row + 1),
                                    (float)(outlineLayer + 1), 0.0f, 0.0f, 0.0f, 0.75f, 0.035f, false);
             }
+            
+            if (g_userMode && g_worldReady) {
+                POINT up{};
+                GetCursorPos(&up);
+                int ucol = (int)std::floor(((float)up.x - g_worldOx) / bs);
+                int urow = (int)std::floor((g_worldGround - (float)up.y) / bs);
+                if (urow >= 0 && WindowFromPoint(up) == g_worldHwnd) {
+                    long long uk = CellKey(ucol, urow);
+                    bool fgE = g_world.find(uk) != g_world.end();
+                    bool bgE = g_worldBg.find(uk) != g_worldBg.end();
+                    bool chestHere = (fgE && g_world.at(uk) == chest::kChestBlock) ||
+                                     (!fgE && bgE && g_worldBg.at(uk) == chest::kChestBlock);
+                    float hx0 = g_worldOx / bs + (float)ucol;
+                    float hr = 0.35f, hg = 0.9f, hb = 1.0f;      
+                    if (chestHere) { hr = 1.0f; hg = 0.78f; hb = 0.22f; }   
+                    else if (fgE || bgE) { hr = 0.82f; hg = 0.86f; hb = 0.95f; }   
+                    g_wr.PushWBoxFrame(hx0, (float)urow, 0.0f, hx0 + 1.0f, (float)(urow + 1),
+                                       1.0f, hr, hg, hb, 0.9f, 0.03f, false);
+                }
+            }
             g_wr.EndFrame();
             
             
@@ -9723,7 +11765,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             g_cur = &hp;
             float target = 0.0f;
             if (g_ctrlSlot != pi) {   
-                if (hp.invOpen) PetCloseInventory(hp);   
+                if (hp.invOpen && hp.aiUiOpen && g_ctrlSlot < 0 && hp.brain.busy()) {
+                    target = 1.0f;    
+                } else if (hp.invOpen) {
+                    PetCloseInventory(hp);   
+                }
             } else {
                 POINT cmp;
                 GetCursorPos(&cmp);
@@ -9811,6 +11857,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }   
         g_cur = &g_pets[0];
         RenderPetView();   
+        RenderUserUI();    
         
         g_dbgBusySum += std::chrono::duration<double>(clk::now() - frameStart).count() * 1000.0;
         ++g_dbgBusyN;
@@ -9818,10 +11865,40 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     Glog("[life] main loop exited g_running=%d\n", (int)g_running);   
     
-    if (g_saveSessionOn && g_mcReady) SaveSessionSnapshot();
     
     
     if (g_ipcHwnd) { DestroyWindow(g_ipcHwnd); g_ipcHwnd = nullptr; }
+    
+    {
+        bool exitShown = false;
+        for (int pi = 0; pi < PET_MAX; ++pi) {
+            if (!g_mcPresent[pi]) continue;
+            mcchat::PushLeave(g_mcPresentName[pi], true);
+            g_mcPresent[pi] = false;
+            exitShown = true;
+        }
+        if (exitShown && mcchat::On()) {
+            mcchat::Tick(0.0f);
+            auto exitUntil = clk::now() + std::chrono::milliseconds(2800);
+            auto exitPrev = clk::now();
+            while (clk::now() < exitUntil) {
+                MSG em{};
+                while (PeekMessageW(&em, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&em);
+                    DispatchMessageW(&em);
+                }
+                auto en = clk::now();
+                float edt = std::chrono::duration<float>(en - exitPrev).count();
+                exitPrev = en;
+                if (edt > 0.05f) edt = 0.05f;
+                mcchat::Tick(edt);
+                Sleep(12);
+            }
+        }
+    }
+    mcchat::Shutdown();
+    
+    if (g_saveSessionOn && g_mcReady) SaveSessionSnapshot();
     DestroyWindow(hwnd);
     Sound::Shutdown();
     CoUninitialize();

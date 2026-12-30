@@ -238,13 +238,21 @@ void NotifyInputChanged(const Ref& r, const ItemStack& oldStack) {
     if (current.isEmpty() || !SameItemSameComponents(oldStack, current)) ResetCookingForInput(*st);
 }
 
+void SetAiSlow(const Ref& r, bool slow) {
+    if (State* st = Find(r.band, r.col, r.row)) st->aiSlow = slow;
+}
+
 void Tick20() {
     Vault& store = AllFurnaces();
     if (store.empty()) return;
+    static unsigned long tickNo = 0;
+    ++tickNo;
     for (auto& entry : store) {
         int band = 0, col = 0, row = 0;
         DecodeKey(entry.first, band, col, row);
         if (!HasFurnaceBlock(band, col, row)) continue;
+        
+        if (entry.second.aiSlow && (tickNo & 1UL)) continue;
         AdvanceOneTick(entry.second, band, col, row);
     }
 }

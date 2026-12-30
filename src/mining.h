@@ -46,14 +46,13 @@ struct Pet;
 namespace mining {
 
 
-constexpr double kBlockInteractionRange = 4.5;    
-constexpr double kEntityInteractionRange = 3.0;   
+constexpr double kBlockInteractionRange = 4.5;             
+constexpr double kCreativeBlockInteractionRange = 5.0;     
+constexpr double kEntityInteractionRange = 3.0;            
+constexpr double kCreativeEntityInteractionRange = 5.0;    
 constexpr float  kBlockBreakSpeed = 1.0f;         
 constexpr float  kMiningEfficiency = 0.0f;        
 constexpr float  kSubmergedMiningSpeed = 0.2f;    
-
-
-
 
 
 double BlockInteractionRange(const Pet& pt);

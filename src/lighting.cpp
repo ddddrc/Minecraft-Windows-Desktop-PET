@@ -211,42 +211,6 @@ void ComputeLightField() {
     diffuse(lat.sky, skyQueue, true);
     diffuse(lat.block, blockQueue, false);
 
-    
-    
-    
-    static constexpr int kNearRadius = 4;
-    std::vector<uint8_t> nearSky[3], nearBlk[3];
-    for (int layer = 0; layer < 3; ++layer) {
-        nearSky[layer].assign(lat.cells, 0);
-        nearBlk[layer].assign(lat.cells, 0);
-    }
-    for (int layer = 1; layer <= 2; ++layer) {
-        for (int c = lat.x0; c < lat.x0 + lat.w; ++c) {
-            for (int r = lat.y0; r < lat.y0 + lat.h; ++r) {
-                const size_t i = lat.Index(c, r);
-                if (!lat.solid[layer][i]) continue;
-                int mnSky = 16;
-                uint8_t mb = lat.block[layer][i];   
-                for (int dy = -kNearRadius; dy <= kNearRadius; ++dy) {
-                    const int rr = r + dy;
-                    if (rr < lat.y0 || rr >= lat.y0 + lat.h) continue;
-                    for (int dx = -kNearRadius; dx <= kNearRadius; ++dx) {
-                        const int cc = c + dx;
-                        if (cc < lat.x0 || cc >= lat.x0 + lat.w) continue;
-                        const size_t j = lat.Index(cc, rr);
-                        if (lat.solid[layer][j]) continue;
-                        mnSky = std::min(mnSky, (int)lat.sky[layer][j]);
-                        mb = std::max(mb, lat.block[layer][j]);
-                    }
-                }
-                
-                
-                nearSky[layer][i] = (mnSky == 16) ? 0 : (uint8_t)mnSky;
-                nearBlk[layer][i] = mb;
-            }
-        }
-    }
-
     auto airVertexColor = [&](int layer, int cc, int rr, int dx, int dy, int minBlock, float out[3]) {
         Probe side1 = SampleAt(lat, layer, cc + dx, rr);
         Probe side2 = SampleAt(lat, layer, cc, rr + dy);
@@ -353,27 +317,70 @@ void ComputeLightField() {
                                 
                                 
                                 
-                                for (int k = 0; k < 4; ++k) {
-                                    const int dx = kFaceDx[3][k], dy = kFaceDy[3][k];
-                                    Probe pa = SampleAt(lat, layer, c + dx, r);
-                                    Probe pb = SampleAt(lat, layer, c, r + dy);
-                                    Probe pd = SampleAt(lat, layer, c + dx, r + dy);
-                                    float sumSky = 0.0f, sumBlk = 0.0f;
-                                    int openN = 0;
-                                    auto takeOpen = [&](const Probe& p) {
-                                        if (p.occluded) return;
-                                        sumSky += (float)p.sky;
-                                        sumBlk += (float)p.block;
-                                        ++openN;
-                                    };
-                                    takeOpen(pa);
-                                    takeOpen(pb);
-                                    takeOpen(pd);
-                                    const float skyV = openN > 0 ? sumSky / (float)openN : (float)nearSky[layer][i];
-                                    float blkV = openN > 0 ? sumBlk / (float)openN : (float)nearBlk[layer][i];
-                                    blkV = std::max(blkV, (float)selfEmit);
-                                    LightColor(skyV, blkV, cl.vc[3][k]);
-                                }
+                                const int sLayer = layer - 1;
+                                auto shadeAt = [&](int cc, int rr) -> float {
+                                    return SampleAt(lat, sLayer, cc, rr).occluded ? 0.2f : 1.0f;
+                                };
+                                const Probe pC = SampleAt(lat, sLayer, c, r);
+                                const Probe pUp = SampleAt(lat, sLayer, c, r + 1);
+                                const Probe pDown = SampleAt(lat, sLayer, c, r - 1);
+                                const Probe pEast = SampleAt(lat, sLayer, c + 1, r);
+                                const Probe pWest = SampleAt(lat, sLayer, c - 1, r);
+                                const Probe pNE = SampleAt(lat, sLayer, c + 1, r + 1);
+                                const Probe pNW = SampleAt(lat, sLayer, c - 1, r + 1);
+                                const Probe pSE = SampleAt(lat, sLayer, c + 1, r - 1);
+                                const Probe pSW = SampleAt(lat, sLayer, c - 1, r - 1);
+                                const float shUp = shadeAt(c, r + 1);
+                                const float shDown = shadeAt(c, r - 1);
+                                const float shEast = shadeAt(c + 1, r);
+                                const float shWest = shadeAt(c - 1, r);
+                                const float shCenter = shadeAt(c, r);
+                                auto cornerShade = [&](const Probe& a, const Probe& b, int dc, int dr) -> float {
+                                    
+                                    if (a.occluded && b.occluded) return 0.2f;
+                                    return shadeAt(dc, dr);
+                                };
+                                const float scNE = cornerShade(pUp, pEast, c + 1, r + 1);     
+                                const float scNW = cornerShade(pUp, pWest, c - 1, r + 1);     
+                                const float scSE = cornerShade(pDown, pEast, c + 1, r - 1);   
+                                const float scSW = cornerShade(pDown, pWest, c - 1, r - 1);   
+                                const float lvlNW = (shWest + shUp + scNW + shCenter) * 0.25f;   
+                                const float lvlNE = (shEast + shUp + scNE + shCenter) * 0.25f;   
+                                const float lvlSE = (shEast + shDown + scSE + shCenter) * 0.25f; 
+                                const float lvlSW = (shWest + shDown + scSW + shCenter) * 0.25f; 
+                                auto blend4 = [&](const Probe& n1, const Probe& n2, const Probe& n3,
+                                                  int& outSky, int& outBlk) {
+                                    int s1 = n1.sky, s2 = n2.sky, s3 = n3.sky, sc = pC.sky;
+                                    int b1 = n1.block, b2 = n2.block, b3 = n3.block, bc = pC.block;
+                                    
+                                    if (sc > 2 || bc > 2) {
+                                        if (s1 == 0) s1 = sc;
+                                        if (s2 == 0) s2 = sc;
+                                        if (s3 == 0) s3 = sc;
+                                        if (b1 == 0) b1 = bc;
+                                        if (b2 == 0) b2 = bc;
+                                        if (b3 == 0) b3 = bc;
+                                    }
+                                    outSky = (s1 + s2 + s3 + sc) >> 2;
+                                    outBlk = (b1 + b2 + b3 + bc) >> 2;
+                                };
+                                auto setFrontVert = [&](int k, const Probe& n1, const Probe& n2, const Probe& n3,
+                                                        float shade) {
+                                    int skyV = 0, blkV = 0;
+                                    blend4(n1, n2, n3, skyV, blkV);
+                                    float blkF = std::max((float)blkV, (float)selfEmit);
+                                    float col[3];
+                                    LightColor((float)skyV, blkF, col);
+                                    cl.vc[3][k][0] = col[0] * shade;
+                                    cl.vc[3][k][1] = col[1] * shade;
+                                    cl.vc[3][k][2] = col[2] * shade;
+                                };
+                                
+                                
+                                setFrontVert(0, pEast, pDown, pSE, lvlSE);
+                                setFrontVert(1, pWest, pDown, pSW, lvlSW);
+                                setFrontVert(2, pWest, pUp, pNW, lvlNW);
+                                setFrontVert(3, pEast, pUp, pNE, lvlNE);
                                 continue;
                             }
                             const int sampleLayer = (f == 2) ? (layer + 1) : layer;

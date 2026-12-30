@@ -435,6 +435,34 @@ void StepDroppedStack(int index) {
 
 
 
+bool FindNearestPickupImpl(const Pet& pt, float maxHorizontalBlocks,
+                           float* outScreenX, int* outBand, int* outItem, int* outCount) {
+    const float bs = BlockSize();
+    if (bs < 1.0f || !pt.alive) return false;
+    const float px = pt.p.x / bs;
+    const float feetY = (g_worldGround - pt.p.y) / bs;
+    const float pz = pt.p.z;
+    const ItemWorld& w = World();
+    const DroppedStack* best = nullptr;
+    float bestD2 = 1e30f;
+    for (const auto& e : w.stacks) {
+        if (e.removed || e.count <= 0 || e.pickupDelay > 0) continue;
+        const float dx = e.x - px;
+        if (std::fabs(dx) > maxHorizontalBlocks) continue;
+        
+        if (e.y > feetY + 2.25f || e.y < feetY - 1.0f) continue;
+        const float dz = e.z - pz;
+        const float d2 = dx * dx + dz * dz * 0.35f;
+        if (d2 < bestD2) { bestD2 = d2; best = &e; }
+    }
+    if (!best) return false;
+    if (outScreenX) *outScreenX = best->x * bs;
+    if (outBand) *outBand = best->z >= 1.0f ? 1 : 0;
+    if (outItem) *outItem = best->item;
+    if (outCount) *outCount = best->count;
+    return true;
+}
+
 void CollectPickups() {
     ItemWorld& w = World();
     const float bs = BlockSize();
@@ -618,6 +646,11 @@ void DrawItemCluster(Renderer& r, int item, int parts, int seed,
 
 
 
+
+bool ItemEntsFindNearestPickup(const Pet& pt, float maxHorizontalBlocks,
+                               float* outScreenX, int* outBand, int* outItem, int* outCount) {
+    return FindNearestPickupImpl(pt, maxHorizontalBlocks, outScreenX, outBand, outItem, outCount);
+}
 
 void ItemEntsClear() {
     ItemWorld& w = World();

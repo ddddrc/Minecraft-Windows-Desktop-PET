@@ -13,6 +13,7 @@ add_executable(pet WIN32
     src/inventory.cpp
     src/recipe.cpp
     src/furnace.cpp
+    src/chest.cpp
     src/falling_blocks.cpp
     src/menu.cpp
     src/container_view.cpp
@@ -33,8 +34,11 @@ add_executable(pet WIN32
     src/skills_survival.cpp
     src/skills_desktop.cpp
     src/skills_fallback.cpp
+    src/skills_phase0.cpp
+    src/camp.cpp
     src/uia.cpp
     src/overlay.cpp
+    src/mcchat.cpp
     src/skillmem.cpp
     src/autobrain.cpp
     src/llm.cpp

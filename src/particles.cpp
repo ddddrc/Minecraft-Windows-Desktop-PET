@@ -95,6 +95,36 @@ void SpawnHitChip(float bx0, float byB, float bs, int kind, int win) {
 
 
 
+void SpawnEatCrumbs(const Pet& pt, int itemId, int count) {
+    if (itemId < 0 || count <= 0) return;
+    const float bs = BLOCK_PX * g_scale;
+    const int facing = pt.p.facing < 0 ? -1 : 1;
+    for (int i = 0; i < count; ++i) {
+        MCPart p{};
+        const float lat = (Pr01() - 0.5f) * 0.3f;              
+        (void)lat;
+        const float y1 = -Pr01() * 0.6f - 0.3f;                
+        p.x = pt.p.x + facing * 0.6f * bs;                     
+        p.y = pt.p.y - (1.62f + y1) * bs;                      
+        const float dx = facing * ((Pr01() - 0.5f) * 0.1f);    
+        const float dy = Pr01() * 0.1f + 0.1f + 0.05f;
+        p.vx = dx * bs * 0.6f;                                 
+        p.vy = -dy * bs;                                       
+        p.size = PartSize(1.0f, bs);
+        p.half = 0.1f * bs;
+        p.life = PartLife();
+        p.uo = Pr01() * 0.75f; p.vo = Pr01() * 0.75f;          
+        p.item = itemId;
+        p.win = 0;
+        g_parts.push_back(p);
+    }
+    PartCap();
+}
+
+
+
+
+
 
 void UpdateParts(float dt) {
     float bs = BLOCK_PX * g_scale;

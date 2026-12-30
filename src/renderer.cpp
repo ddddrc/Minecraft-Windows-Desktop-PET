@@ -550,6 +550,8 @@ static const char* const g_sideNames[Renderer::N_BLOCK_DEF] = {
     "red_wool",                    
     "red_wool",                    
     "torch",                       
+    "oak_planks",                  
+                                   
 };
 
 struct TopEnt { int defId; const char* name; };
@@ -757,6 +759,8 @@ bool Renderer::LoadBlockTextures() {
         loadGui(GT_FURNACE_LIT, "assets/minecraft/textures/gui/sprites/container/furnace/lit_progress.png");
         loadGui(GT_FURNACE_BURN, "assets/minecraft/textures/gui/sprites/container/furnace/burn_progress.png");
         
+        loadGui(GT_CHEST, "assets/minecraft/textures/gui/container/generic_54.png");
+        
         {
             BlockTex& t = guiTex[GT_WHITE];
             if (t.bgra.empty()) { t.bgra.assign(4, 0xFF); t.w = 1; t.h = 1; }
@@ -841,6 +845,8 @@ bool Renderer::LoadBlockTextures() {
         
         
         loadHeldTex(bedTex, "assets/minecraft/textures/entity/bed/red.png");
+        
+        loadHeldTex(chestAtlas, "assets/minecraft/textures/entity/chest/normal.png");
         static const char* const kSpearMat[7] = {
             "wooden", "stone", "copper", "iron", "golden", "diamond", "netherite" };
         for (int m = 0; m < 7; ++m) {
@@ -1038,8 +1044,10 @@ void Renderer::BeginFrame() {
     for (auto& iv : newItemVerts) iv.clear();
     bedItemVerts.clear();                    
     bedVerts.clear();                        
+    chestVerts.clear();                      
     for (auto& dv : destroyVerts) dv.clear();
     for (auto& hv : heldVerts) hv.clear();   
+    for (auto& hv : heldNewVerts) hv.clear(); 
     heldTridentVerts.clear();                
     arrowVerts.clear();                      
     critVerts.clear();                       
@@ -1401,6 +1409,74 @@ void Renderer::PushUiSprite(float x0, float y0, float x1, float y1, float z,
 
 
 
+namespace {
+struct ChestQuad {
+    float p[4][3];
+    float u[4], v[4];
+    int face;
+};
+void ChestEmitBox(std::vector<ChestQuad>& out,
+                  float x0, float y0, float z0, float x1, float y1, float z1,
+                  int tu, int tv, int w, int h, int d, bool hinged, float ang) {
+    const float u0 = (float)tu, u1 = (float)(tu + d), u2 = (float)(tu + d + w);
+    const float u22 = (float)(tu + d + 2 * w), u3 = (float)(tu + d + w + d);
+    const float u4 = (float)(tu + 2 * d + 2 * w);
+    const float v0 = (float)tv, v1 = (float)(tv + d), v2 = (float)(tv + d + h);
+    auto add = [&](int face, const float pts[4][3], const float uvs[4][2]) {
+        ChestQuad q{};
+        q.face = face;
+        for (int k = 0; k < 4; ++k) {
+            float px = pts[k][0], py = pts[k][1], pz = pts[k][2];
+            if (hinged && ang != 0.0f) {
+                
+                const float cs = std::cos(ang), sn = std::sin(ang);
+                const float dy = py - 9.0f / 16.0f;
+                const float dz = pz - 1.0f / 16.0f;
+                py = 9.0f / 16.0f + dy * cs + dz * sn;
+                pz = 1.0f / 16.0f - dy * sn + dz * cs;
+            }
+            q.p[k][0] = px; q.p[k][1] = py; q.p[k][2] = pz;
+            q.u[k] = uvs[k][0] / 64.0f;
+            q.v[k] = uvs[k][1] / 64.0f;
+        }
+        out.push_back(q);
+    };
+    const float S[4][3] = { { x0,y0,z1 },{ x1,y0,z1 },{ x1,y1,z1 },{ x0,y1,z1 } };
+    const float SUV[4][2] = { { u4,v1 },{ u3,v1 },{ u3,v2 },{ u4,v2 } };
+    add(0, S, SUV);
+    const float N[4][3] = { { x1,y0,z0 },{ x0,y0,z0 },{ x0,y1,z0 },{ x1,y1,z0 } };
+    const float NUV[4][2] = { { u2,v1 },{ u1,v1 },{ u1,v2 },{ u2,v2 } };
+    add(1, N, NUV);
+    const float W[4][3] = { { x0,y0,z0 },{ x0,y0,z1 },{ x0,y1,z1 },{ x0,y1,z0 } };
+    const float WUV[4][2] = { { u1,v1 },{ u0,v1 },{ u0,v2 },{ u1,v2 } };
+    add(2, W, WUV);
+    const float E[4][3] = { { x1,y0,z1 },{ x1,y0,z0 },{ x1,y1,z0 },{ x1,y1,z1 } };
+    const float EUV[4][2] = { { u3,v1 },{ u2,v1 },{ u2,v2 },{ u3,v2 } };
+    add(3, E, EUV);
+    const float U[4][3] = { { x1,y1,z0 },{ x0,y1,z0 },{ x0,y1,z1 },{ x1,y1,z1 } };
+    const float UUV[4][2] = { { u22,v1 },{ u2,v1 },{ u2,v0 },{ u22,v0 } };
+    add(4, U, UUV);
+    const float D[4][3] = { { x1,y0,z1 },{ x0,y0,z1 },{ x0,y0,z0 },{ x1,y0,z0 } };
+    const float DUV[4][2] = { { u2,v0 },{ u1,v0 },{ u1,v1 },{ u2,v1 } };
+    add(5, D, DUV);
+}
+void BuildChestModel(std::vector<ChestQuad>& out, float open) {
+    const float ang = std::clamp(open, 0.0f, 1.0f) * (3.14159265358979f * 0.5f);
+    const float k = 1.0f / 16.0f;
+    
+    ChestEmitBox(out, 1 * k, 0.0f, 1 * k, 15 * k, 10 * k, 15 * k, 0, 19, 14, 10, 14, false, 0);
+    
+    ChestEmitBox(out, 1 * k, 9 * k, 1 * k, 15 * k, 14 * k, 15 * k, 0, 0, 14, 5, 14, true, ang);
+    
+    ChestEmitBox(out, 7 * k, 7 * k, 15 * k, 9 * k, 11 * k, 16 * k, 0, 0, 2, 4, 1, true, ang);
+}
+
+const float kChestShade[6] = { 0.8f, 0.8f, 0.6f, 0.6f, 1.0f, 0.5f };
+}   
+
+
+
+
 
 void Renderer::PushBlockIcon(float cx, float cy, float unit, int defId, float a, float z) {
     if (defId < 0 || defId >= N_BLOCK_DEF) return;
@@ -1423,6 +1499,47 @@ void Renderer::PushBlockIcon(float cx, float cy, float unit, int defId, float a,
             v.u = uu[k]; v.v = vv[k];
             v.r = v.g = v.b = 1.0f; v.a = a;
             dst.push_back(v);
+        }
+        return;
+    }
+    if (defId == 134) {
+        
+        
+        
+        
+        if (hasWvp || !chestAtlas.srv) return;
+        std::vector<ChestQuad> qs; qs.reserve(20);
+        BuildChestModel(qs, 0.0f);
+        const float W = (float)cw, H = (float)ch;
+        const float c45 = 0.70710678f, c30 = 0.86602540f, s30 = 0.5f;
+        static const int idx[12] = { 0,1,2, 0,2,3, 0,2,1, 0,3,2 };
+        for (const ChestQuad& q : qs) {
+            if (q.face != 4 && q.face != 0 && q.face != 2) continue;
+            float px[4], py[4], pd[4];
+            for (int k = 0; k < 4; ++k) {
+                const float cx0 = q.p[k][0] - 0.5f;
+                const float cy0 = q.p[k][1] - 0.5f;
+                const float cz0 = q.p[k][2] - 0.5f;
+                const float x1 = cx0 * c45 + cz0 * c45;    
+                const float z1 = -cx0 * c45 + cz0 * c45;
+                const float y2 = cy0 * c30 - z1 * s30;     
+                const float z2 = cy0 * s30 + z1 * c30;     
+                px[k] = x1 * unit;                         
+                py[k] = -y2 * unit;
+                pd[k] = z2;
+            }
+            const float shade = kChestShade[q.face];
+            for (int ii : idx) {
+                Vert v;
+                v.x = 2.0f * (cx + px[ii]) / W - 1.0f;
+                v.y = 1.0f - 2.0f * (cy + py[ii]) / H;
+                
+                
+                v.z = z + (1.0f - pd[ii]) * 0.001f;
+                v.u = q.u[ii]; v.v = q.v[ii];
+                v.r = v.g = v.b = shade; v.a = a;
+                chestVerts.push_back(v);
+            }
         }
         return;
     }
@@ -1495,6 +1612,40 @@ void Renderer::PushItemSprite(int id, float cx, float cy, float w, float a, floa
 
 
 
+void Renderer::PushItemCrumb(int id, float x0, float y0, float x1, float y1, float z, float a,
+                             float uoNorm, float voNorm) {
+    int i = id - ITEM_BASE;
+    bool isNew = (id >= NEW_ITEM_BASE && id < NEW_ITEM_BASE + N_NEW_ITEM_DEF);
+    if (!isNew && (i < 0 || i >= N_ITEM_DEF)) return;
+    int k = isNew ? (id - NEW_ITEM_BASE) : i;
+    const BlockTex& t = isNew ? newItemTex[k] : itemTex[k];
+    if (!t.srv) return;
+    std::vector<Vert>& dst = isNew ? newItemVerts[k] : itemVerts[k];
+    const float W = (float)cw, H = (float)ch;
+    const float uw = (t.w > 16) ? 16.0f / (float)t.w : 1.0f;
+    const float vh = (t.h > 16) ? 16.0f / (float)t.h : 1.0f;
+    const float uL = (uoNorm + 0.25f) * uw;     
+    const float uR = uoNorm * uw;               
+    const float vT = voNorm * vh;               
+    const float vB = (voNorm + 0.25f) * vh;     
+    const float X[4] = { x0, x1, x1, x0 };
+    const float Y[4] = { y0, y0, y1, y1 };
+    const float U[4] = { uL, uR, uR, uL };
+    const float V[4] = { vT, vT, vB, vB };
+    const int idx[6] = { 0, 2, 1, 0, 3, 2 };
+    for (int c : idx) {
+        Vert v;
+        v.x = 2.0f * X[c] / W - 1.0f;
+        v.y = 1.0f - 2.0f * Y[c] / H;
+        v.z = z;
+        v.u = U[c]; v.v = V[c];
+        v.r = v.g = v.b = 1.0f; v.a = a;
+        dst.push_back(v);
+    }
+}
+
+
+
 
 
 
@@ -1502,23 +1653,31 @@ void Renderer::PushItemSprite(int id, float cx, float cy, float w, float a, floa
 void Renderer::PushItemHeld(int id, const Mat4& m, float zScale, float a, float useSec,
                             float r, float g, float b) {
     int i = id - ITEM_BASE;
-    if (i < 0 || i >= N_ITEM_DEF || !itemTex[i].srv) return;
+    const bool isNew = (id >= NEW_ITEM_BASE && id < NEW_ITEM_BASE + N_NEW_ITEM_DEF);
+    const int kNew = isNew ? id - NEW_ITEM_BASE : -1;
+    if (isNew) {
+        if (!newItemTex[kNew].srv) return;
+    } else if (i < 0 || i >= N_ITEM_DEF || !itemTex[i].srv) {
+        return;
+    }
     
     
     
-    bool spearHeld = (i >= 35 && i <= 41 && spearHeldTex[i - 35].srv);
+    bool spearHeld = (!isNew && i >= 35 && i <= 41 && spearHeldTex[i - 35].srv);
     
     
-    bool bowPull = (i == 44 && useSec >= 0.0f);
+    bool bowPull = (!isNew && i == 44 && useSec >= 0.0f);
     int pull = -1;
     if (bowPull) {
         pull = (useSec >= 0.9f) ? 2 : (useSec >= 0.65f ? 1 : 0);
         if (!bowPullTex[pull].srv) { bowPull = false; pull = -1; }   
     }
-    const BlockTex& t = spearHeld ? spearHeldTex[i - 35]
+    const BlockTex& t = isNew ? newItemTex[kNew]
+                      : spearHeld ? spearHeldTex[i - 35]
                       : bowPull ? bowPullTex[pull] : itemTex[i];
     
-    std::vector<Vert>& heldDst = bowPull ? bowPullVerts[pull] : heldVerts[i];
+    std::vector<Vert>& heldDst = isNew ? heldNewVerts[kNew]
+                              : (bowPull ? bowPullVerts[pull] : heldVerts[i]);
     
     float uw = spearHeld ? 1.0f : (t.w > 16 ? 16.0f / (float)t.w : 1.0f);
     float vh = spearHeld ? 1.0f : (t.h > 16 ? 16.0f / (float)t.h : 1.0f);
@@ -2034,6 +2193,63 @@ void Renderer::PushWBlockV(float x0, float y0, float z0, float x1, float y1, flo
 
 
 
+void Renderer::PushWChest(float x0, float y0, float z0, float x1, float y1, float z1,
+                          float open, float lr, float lg, float lb, const float vc[6][4][3]) {
+    if (!hasWvp || !chestAtlas.srv) return;
+    std::vector<ChestQuad> qs; qs.reserve(20);
+    BuildChestModel(qs, open);
+    const float ax = x1 - x0, ay = y1 - y0, az = z1 - z0;
+    
+    static const int vcIdx[6] = { 3, 2, 4, 5, 0, 1 };
+    static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+    for (const ChestQuad& q : qs) {
+        const float shade = kChestShade[q.face];
+        const float (*f)[3] = vc ? vc[vcIdx[q.face]] : nullptr;
+        Vert seq[6];
+        for (int t = 0; t < 6; ++t) {
+            const int k = idx[t];
+            Vert& v = seq[t];
+            v.x = x0 + (1.0f - q.p[k][0]) * ax;
+            v.y = y0 + q.p[k][1] * ay;
+            v.z = z0 + (1.0f - q.p[k][2]) * az;
+            v.u = q.u[k]; v.v = q.v[k];
+            
+            
+            const float cr = f ? f[k][0] : lr;
+            const float cg = f ? f[k][1] : lg;
+            const float cb = f ? f[k][2] : lb;
+            v.r = cr * shade; v.g = cg * shade; v.b = cb * shade; v.a = 1.0f;
+        }
+        WTri(seq, chestVerts); WTri(seq + 3, chestVerts);
+    }
+}
+
+
+
+void Renderer::PushChestHeld(const Mat4& m, float zScale, float a, float r, float g, float b) {
+    if (!chestAtlas.srv) return;
+    std::vector<ChestQuad> qs; qs.reserve(20);
+    BuildChestModel(qs, 0.0f);
+    static const int idx[12] = { 0,1,2, 0,2,3, 0,2,1, 0,3,2 };
+    for (const ChestQuad& q : qs) {
+        Vec3 p[4];
+        for (int k = 0; k < 4; ++k)
+            p[k] = MatTransformPoint(m, q.p[k][0] - 0.5f, q.p[k][1] - 0.5f, q.p[k][2] - 0.5f);
+        const float shade = kChestShade[q.face];
+        for (int ii : idx) {
+            Vert v;
+            if (!MapVert(p[ii], zScale, v)) return;
+            v.u = q.u[ii]; v.v = q.v[ii];
+            v.r = shade * r; v.g = shade * g; v.b = shade * b; v.a = a;
+            chestVerts.push_back(v);
+        }
+    }
+}
+
+
+
+
+
 
 
 void Renderer::PushWDestroyStage(float x0, float y0, float x1, float y1, float z, int stage) {
@@ -2096,6 +2312,33 @@ void Renderer::PushWItemBlock(float wx, float wy, float wz, float spin, float si
     if (!hasWvp || defId < 0 || defId >= N_BLOCK_DEF) return;
     if (defId == 133) {   
         PushWItemBlockSprite(133, wx, wy, wz, spin, 0.5f, lr, lg, lb);
+        return;
+    }
+    if (defId == 134) {   
+        if (!chestAtlas.srv) return;
+        std::vector<ChestQuad> qs; qs.reserve(20);
+        BuildChestModel(qs, 0.0f);
+        const float cs = cosf(spin), sn = sinf(spin);
+        static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+        for (const ChestQuad& q : qs) {
+            const float shade = kChestShade[q.face];
+            for (int t = 0; t < 6; t += 3) {
+                Vert tri[3]; bool ok = true;
+                for (int j = 0; j < 3; ++j) {
+                    const int k = idx[t + j];
+                    const float lx = (q.p[k][0] - 0.5f) * size;
+                    const float ly = (q.p[k][1] - 0.5f) * size;
+                    const float lz = (q.p[k][2] - 0.5f) * size;
+                    const float rx = lx * cs + lz * sn;
+                    const float rz = -lx * sn + lz * cs;
+                    if (!WProject(wx + rx, wy + ly, wz + rz, tri[j])) { ok = false; break; }
+                    tri[j].u = q.u[k]; tri[j].v = q.v[k];
+                    tri[j].r = shade * lr; tri[j].g = shade * lg; tri[j].b = shade * lb;
+                    tri[j].a = 1.0f;
+                }
+                if (ok) { chestVerts.push_back(tri[0]); chestVerts.push_back(tri[1]); chestVerts.push_back(tri[2]); }
+            }
+        }
         return;
     }
     static const float SH[6] = { 1.0f, 0.5f, 0.8f, 0.8f, 0.6f, 0.6f };
@@ -3194,11 +3437,13 @@ void Renderer::EndFrame() {
     for (const auto& gv : guiVerts) total += gv.size();
     for (int i = 0; i < nBtex; ++i) total += blockVerts[i].size() + partVerts[i].size();
     total += bedVerts.size();                                            
+    total += chestVerts.size();                                          
     for (int i = 0; i < 10; ++i) total += destroyVerts[i].size();        
     for (int i = 0; i < N_ITEM_DEF; ++i) total += itemVerts[i].size();
     for (int i = 0; i < N_NEW_ITEM_DEF; ++i) total += newItemVerts[i].size();   
     total += bedItemVerts.size();                                        
     for (int i = 0; i < N_ITEM_DEF; ++i) total += heldVerts[i].size();   
+    for (int i = 0; i < N_NEW_ITEM_DEF; ++i) total += heldNewVerts[i].size(); 
     for (int b = 0; b < 3; ++b) total += bowPullVerts[b].size();         
     total += heldTridentVerts.size();                                    
     total += arrowVerts.size();                                          
@@ -3219,6 +3464,8 @@ void Renderer::EndFrame() {
             }
             if (!bedVerts.empty())     
                 { memcpy(v + n, bedVerts.data(), bedVerts.size() * sizeof(Vert)); n += (UINT)bedVerts.size(); }
+            if (!chestVerts.empty())   
+                { memcpy(v + n, chestVerts.data(), chestVerts.size() * sizeof(Vert)); n += (UINT)chestVerts.size(); }
             for (int i = 0; i < 10; ++i)   
                 if (!destroyVerts[i].empty())
                     { memcpy(v + n, destroyVerts[i].data(), destroyVerts[i].size() * sizeof(Vert)); n += (UINT)destroyVerts[i].size(); }
@@ -3238,6 +3485,8 @@ void Renderer::EndFrame() {
             
             for (int i = 0; i < N_ITEM_DEF; ++i)
                 if (!heldVerts[i].empty()) { memcpy(v + n, heldVerts[i].data(), heldVerts[i].size() * sizeof(Vert)); n += (UINT)heldVerts[i].size(); }
+            for (int i = 0; i < N_NEW_ITEM_DEF; ++i)
+                if (!heldNewVerts[i].empty()) { memcpy(v + n, heldNewVerts[i].data(), heldNewVerts[i].size() * sizeof(Vert)); n += (UINT)heldNewVerts[i].size(); }
             for (int b = 0; b < 3; ++b)
                 if (!bowPullVerts[b].empty()) { memcpy(v + n, bowPullVerts[b].data(), bowPullVerts[b].size() * sizeof(Vert)); n += (UINT)bowPullVerts[b].size(); }
             if (!heldTridentVerts.empty()) { memcpy(v + n, heldTridentVerts.data(), heldTridentVerts.size() * sizeof(Vert)); n += (UINT)heldTridentVerts.size(); }
@@ -3308,6 +3557,7 @@ void Renderer::EndFrame() {
             draw(partVerts[i], btex[i].srv.Get());
         }
         draw(bedVerts, bedTex.srv.Get());   
+        draw(chestVerts, chestAtlas.srv.Get());   
         
         
         
@@ -3342,6 +3592,8 @@ void Renderer::EndFrame() {
             else
                 draw(heldVerts[i], itemTex[i].srv.Get());
         }
+        for (int i = 0; i < N_NEW_ITEM_DEF; ++i)
+            draw(heldNewVerts[i], newItemTex[i].srv.Get());
         for (int b = 0; b < 3; ++b)
             if (bowPullTex[b].srv) draw(bowPullVerts[b], bowPullTex[b].srv.Get());
         draw(heldTridentVerts, tridentTex.srv.Get());   

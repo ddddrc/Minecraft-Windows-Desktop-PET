@@ -141,6 +141,7 @@ public:
         bodyYaw = std::atan2(std::sin(nBodyYaw), std::cos(nBodyYaw));
         headYaw = std::atan2(std::sin(nHeadYaw), std::cos(nHeadYaw));
         st = St::Idle; stLeft = 1.0f;
+        aiIdleMode_ = 0; aiIdleWait_ = 2.0f; aiIdleDur_ = 0.0f; aiIdleWaves_ = 0; aiIdleSwingT_ = 0.0f;
         lookGoal = 0; lookTime = 0; gazeHold = false;
         aimLatch = false; headOnlyAim = false; bodyYawBias = 0.0f;
         usingItem = false; holdingMainHand = false; holdingBow = false;
@@ -201,6 +202,13 @@ private:
     St st = St::Idle;
     float stLeft = 1.0f;
     std::mt19937 rng{ 20261019 };
+
+    
+    int   aiIdleMode_ = 0;      
+    float aiIdleWait_ = 2.0f;   
+    float aiIdleDur_ = 0.0f;    
+    int   aiIdleWaves_ = 0;     
+    float aiIdleSwingT_ = 0.0f; 
 
     
     float limbSwing = 0;    

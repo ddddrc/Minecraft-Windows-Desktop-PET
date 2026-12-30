@@ -16,6 +16,8 @@ using DisplayFn = std::function<void(Kind, const char* utf8)>;
 
 bool Init();        
 void Turn(const std::string& userUtf8, const DisplayFn& display);   
+
+void NotifyUserChat(const std::string& userUtf8);
 bool PetAlive();    
 
 void SetPet(int petId);

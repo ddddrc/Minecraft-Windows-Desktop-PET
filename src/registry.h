@@ -26,6 +26,7 @@ enum class BlockUse : uint8_t {
     None = 0,
     CraftingTable = 1,   
     Furnace = 2,         
+    Chest = 3,           
 };
 
 
